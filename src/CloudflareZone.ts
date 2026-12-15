@@ -1,4 +1,4 @@
-import {BaseComponent} from './base';
+import {BaseComponent, BaseOptions} from './base';
 import * as pulumi from '@pulumi/pulumi';
 import {DnsRecordsInputs, DnsRecordsResource} from "./domain";
 import {FirewallRulesetInputs, FirewallRulesetResource, TurnstileInputs, TurnstileResource} from "./services";
@@ -6,7 +6,12 @@ import {FirewallRulesetInputs, FirewallRulesetResource, TurnstileInputs, Turnsti
 export interface CloudflareZoneArgs {
     dns?: Omit<DnsRecordsInputs, 'zoneId'>;
     turnstile?: Omit<TurnstileInputs, 'accountId'>;
-    firewallRules?: Array<Omit<FirewallRulesetInputs, 'zoneId'>>;
+    // BaseOptions (= DeepInput) because FirewallRulesetResource already accepts Inputs: without it
+    // a rule carrying an Output - a secret stamped into a header, say - does not typecheck here and
+    // the caller has to cast it away.
+    // `phase` stays concrete: createFirewallRules puts it in the resource name, and an Output
+    // there would produce a broken URN that still typechecks.
+    firewallRules?: Array<Omit<BaseOptions<FirewallRulesetInputs>, 'zoneId' | 'phase'> & Pick<FirewallRulesetInputs, 'phase'>>;
 }
 
 export class CloudflareZone extends BaseComponent<CloudflareZoneArgs> {
