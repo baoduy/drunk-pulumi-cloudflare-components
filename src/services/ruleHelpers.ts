@@ -26,6 +26,29 @@ export const allowsSpecificIPsRule = (domain: string, ipAddresses: string[], opt
     return {expression: `(http.host eq "${domain}" and ${options.pathCondition}${ipClause})`};
 };
 
+/** Same rule shape as `allowsSpecificIPsRule`, but the allowed IPs come from account IP Lists
+ *  (`ip.src in $name`) instead of a literal set.
+ *
+ *  A list carries a comment per IP, so the owner of an address survives in the Cloudflare
+ *  dashboard - a flat `{1.1.1.1 2.2.2.2}` set cannot say who an address belongs to.
+ *
+ *  `listNames` are plain strings: Cloudflare resolves them at the edge, so nothing here
+ *  guarantees the list exists. Create the lists in the same component as the ruleset.
+ *  Empty `listNames` is read the same way as an empty IP list - see `allowsSpecificIPsRule`.
+ */
+export const allowsIpListsRule = (domain: string, listNames: string[], options?: IpAccessRuleOptions) => {
+    const inLists = `(${listNames.map(n => `ip.src in $${n}`).join(' or ')})`;
+
+    if (!options?.pathCondition) {
+        if (!listNames.length)
+            throw new Error(`allowsIpListsRule("${domain}"): no IP list would block every request to the host.`);
+        return {expression: `(not ${inLists} and http.host eq "${domain}")`};
+    }
+
+    const ipClause = listNames.length ? ` and not ${inLists}` : '';
+    return {expression: `(http.host eq "${domain}" and ${options.pathCondition}${ipClause})`};
+};
+
 export type RateLimitRuleOptions = {
     /** Scope the limit to one host. Omit to match every host in the zone. */
     host?: string;

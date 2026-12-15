@@ -5,7 +5,7 @@
  *  so any drift here rewrites a production ruleset - that is what this file is guarding.
  *  Excluded from the build by tsconfig's `**\/__tests__`. */
 import assert from 'node:assert/strict';
-import {allowsSpecificIPsRule, defaultRateLimitsRule, pathStartsWith, rateLimitRule, rateLimitsRule} from '../ruleHelpers';
+import {allowsIpListsRule, allowsSpecificIPsRule, defaultRateLimitsRule, pathStartsWith, rateLimitRule, rateLimitsRule} from '../ruleHelpers';
 
 const checks: Array<[string, () => void]> = [
     ['host-wide rule keeps its clause order', () =>
@@ -37,6 +37,27 @@ const checks: Array<[string, () => void]> = [
     // `ip.src in {}` is not valid Cloudflare syntax; host-wide it would also block everyone.
     ['host-wide with no IPs throws rather than locking the zone out', () =>
         assert.throws(() => allowsSpecificIPsRule('api.monxa.co', []), /would block every request/)],
+
+    ['list-backed host-wide rule mirrors the literal form', () =>
+        assert.equal(
+            allowsIpListsRule('api.monxa.co', ['monxa_merchants', 'monxa_platform']).expression,
+            '(not (ip.src in $monxa_merchants or ip.src in $monxa_platform) and http.host eq "api.monxa.co")',
+        )],
+
+    ['list-backed path-scoped rule mirrors the literal form', () =>
+        assert.equal(
+            allowsIpListsRule('api.monxa.co', ['monxa_partner_launcx'], {pathCondition: pathStartsWith('/hooks/launcx/')}).expression,
+            '(http.host eq "api.monxa.co" and starts_with(http.request.uri.path, "/hooks/launcx/") and not (ip.src in $monxa_partner_launcx))',
+        )],
+
+    ['list-backed path-scoped with no list drops the clause, blocking the path', () =>
+        assert.equal(
+            allowsIpListsRule('api.monxa.co', [], {pathCondition: pathStartsWith('/hooks/durian/')}).expression,
+            '(http.host eq "api.monxa.co" and starts_with(http.request.uri.path, "/hooks/durian/"))',
+        )],
+
+    ['list-backed host-wide with no list throws rather than locking the zone out', () =>
+        assert.throws(() => allowsIpListsRule('api.monxa.co', []), /would block every request/)],
 
     ['host-scoped rate limit', () => {
         const rule = rateLimitRule({host: 'api.monxa.co', condition: pathStartsWith('/hooks/'), requests: 60, period: 60});
