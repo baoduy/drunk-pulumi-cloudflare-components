@@ -453,7 +453,7 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
                 accountId: this.accountId!,
                 name: 'device-gateway-posture',
                 description: 'device posture rule for gateway connected devices',
-                expiration: '24h',
+                // the API ignores expiration for 'gateway' rules
                 type: 'gateway',
             },
             {parent: this},
