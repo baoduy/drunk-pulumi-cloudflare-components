@@ -5,6 +5,8 @@ import type Cloudflare from 'cloudflare';
 export interface ZeroTrustPoliciesImportInputs {
     accountId: string;
     startPrecedence?: number;
+    /** Put in front of every rule name, e.g. `[pulumi]` -> `[pulumi] DNS Block Games`. */
+    namePrefix?: string;
     gatewayRules: Array<Omit<Cloudflare.ZeroTrust.Gateway.RuleCreateParams, 'account_id'>>;
 }
 
@@ -35,8 +37,11 @@ class ZeroTrustPoliciesImportProvider extends BaseProvider<
         for (const c of inputs.gatewayRules) {
             try {
                 for (const f of c.filters ?? []) {
-                    const name = `${f.toUpperCase()} ${c.name}`;
-                    const existed = list.result.find((i: any) => i.name && i.name.toLowerCase() === name.toLowerCase());
+                    const unprefixed = `${f.toUpperCase()} ${c.name}`;
+                    const name = inputs.namePrefix ? `${inputs.namePrefix} ${unprefixed}` : unprefixed;
+                    const byName = (n: string) => list.result.find((i: any) => i.name && i.name.toLowerCase() === n.toLowerCase());
+                    //Also match the unprefixed name, so adding a prefix renames the rule instead of duplicating it.
+                    const existed = byName(name) ?? byName(unprefixed);
 
                     if (existed) {
                         const record = await cf.zeroTrust.gateway.rules.update(existed.id!, {

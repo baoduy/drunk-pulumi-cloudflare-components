@@ -53,6 +53,8 @@ export interface CloudflareZeroTrustAccountArgs extends types.WithVaultInfo {
     tunnels?: Array<TunnelArgs>;
     imports?: {
         gatewayRulesDirectory?: string;
+        /** Put in front of every imported gateway rule name, e.g. `[pulumi]`. */
+        gatewayRuleNamePrefix?: string;
     };
 }
 
@@ -642,6 +644,7 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
                 {
                     accountId: this.accountId!,
                     gatewayRules: libs.readConfigs(imports.gatewayRulesDirectory),
+                    namePrefix: imports.gatewayRuleNamePrefix,
                 },
                 {...this.opts, parent: this},
             );
