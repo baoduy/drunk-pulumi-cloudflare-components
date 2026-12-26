@@ -27,9 +27,9 @@ class ZeroTrustGatewayCertificateActivationProvider extends BaseProvider<ZeroTru
         if (current.binding_status == "available")
             return {id: `${this.name}-${inputs.certificateId}`, outs: {...inputs, status: current.binding_status}};
 
+        // cloudflare 7.5 dropped the empty `body` param from CertificateActivateParams
         const rs = await cf.zeroTrust.gateway.certificates.activate(inputs.certificateId, {
-            account_id: inputs.accountId,
-            body: {}
+            account_id: inputs.accountId
         });
         return {id: this.name, outs: {...inputs, status: rs.binding_status}};
     }

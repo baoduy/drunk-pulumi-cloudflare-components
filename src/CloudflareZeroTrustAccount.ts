@@ -53,6 +53,8 @@ export interface CloudflareZeroTrustAccountArgs extends types.WithVaultInfo {
     tunnels?: Array<TunnelArgs>;
     imports?: {
         gatewayRulesDirectory?: string;
+        /** Put in front of every imported gateway rule name, e.g. `[pulumi]`. */
+        gatewayRuleNamePrefix?: string;
     };
 }
 
@@ -452,8 +454,7 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
             {
                 accountId: this.accountId!,
                 name: 'device-gateway-posture',
-                description: 'device posture rule for gateway connected devices',
-                expiration: '24h',
+                // the API ignores description and expiration for 'gateway' rules
                 type: 'gateway',
             },
             {parent: this},
@@ -464,8 +465,7 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
             {
                 accountId: this.accountId!,
                 name: 'device-warp-posture',
-                description: 'device posture rule for warp connected devices',
-                expiration: '24h',
+                // the API ignores description and expiration for 'warp' rules
                 type: 'warp',
             },
             {parent: this},
@@ -644,6 +644,7 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
                 {
                     accountId: this.accountId!,
                     gatewayRules: libs.readConfigs(imports.gatewayRulesDirectory),
+                    namePrefix: imports.gatewayRuleNamePrefix,
                 },
                 {...this.opts, parent: this},
             );

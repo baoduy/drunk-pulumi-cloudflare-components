@@ -7,10 +7,10 @@
     },
     "devDependencies": {
         "@types/node": "^26",
-        "typescript": "^7.0.2"
+        "typescript": "^7.1.2"
     },
     "dependencies": {
-        "@pulumi/pulumi": "^3.253.0",
+        "@pulumi/pulumi": "^3.283.0",
         "@drunk-pulumi/cloudflare-components": "file://../bin"
     }
 }
