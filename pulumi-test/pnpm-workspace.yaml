@@ -1,0 +1,4 @@
+allowBuilds:
+  protobufjs: true
+minimumReleaseAgeExclude:
+  - '@drunk-pulumi/azure-components@1.5.11'
