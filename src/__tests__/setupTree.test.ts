@@ -6,12 +6,13 @@ import { CloudflareSetup } from '../index';
 beforeEach(resetCloud);
 afterEach(() => jest.useRealTimers());
 
-const urnOf = (r: unknown) =>
-  new Promise<string>((resolve) => (r as pulumi.Resource).urn.apply((u) => resolve(u)));
+const urnOf = (r: unknown) => new Promise<string>((resolve) => (r as pulumi.Resource).urn.apply((u) => resolve(u)));
 
 // The fake engine's URN carries the type of the immediate parent only: `<parent type>$<type>::<name>`.
 it('creates every part under the setup, and the token secret under the token part', async () => {
-  await deploy((opts) => new CloudflareSetup('drunk-prod', { zone: {}, zeroTrust: {}, readOnlyToken: {}, vaultInfo: VAULT }, opts));
+  await deploy(
+    (opts) => new CloudflareSetup('drunk-prod', { zone: {}, zeroTrust: {}, readOnlyToken: {}, vaultInfo: VAULT }, opts),
+  );
 
   const urns = await Promise.all(componentsWithOutputs().map(urnOf));
   expect(urns.map((u) => u.split('::').slice(2).join('::')).sort()).toEqual([

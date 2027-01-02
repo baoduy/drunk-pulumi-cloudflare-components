@@ -1,10 +1,5 @@
 // Brief §6a D6 (resolver) and D7 (permission lookup fails) - additions to the frozen ATs.
-import {
-  ACCOUNT_SCOPE,
-  PERMISSION_CATALOGUE,
-  ZONE_SCOPE,
-  runInOwnProcess,
-} from './harness';
+import { ACCOUNT_SCOPE, PERMISSION_CATALOGUE, ZONE_SCOPE, runInOwnProcess } from './harness';
 import { READ_ONLY_PERMISSIONS, resolvePermissionGroups } from '../token/permissions';
 
 const without = (name: string, scope?: string) =>
@@ -48,7 +43,8 @@ describe('resolvePermissionGroups', () => {
     const available = without('Zone WAF Read').filter((g) => g.name !== 'Cloudflare Tunnel Read');
     expect(() => resolvePermissionGroups(available)).toThrow(
       new Error(
-        'Cloudflare does not offer these read-only token permissions: Zone WAF Read (zone), Cloudflare Tunnel Read (account)',
+        'Cloudflare does not offer these read-only token permissions: ' +
+          'Zone WAF Read (zone), Cloudflare Tunnel Read (account)',
       ),
     );
   });

@@ -16,7 +16,10 @@ export interface CloudflareSetupArgs {
   vaultInfo?: ResourceInputs;
 }
 
-/** Combined Cloudflare setup: zone, Zero Trust and a read-only monitoring token, each created only when its options are given. */
+/**
+ * Combined Cloudflare setup: zone, Zero Trust and a read-only monitoring token,
+ * each created only when its options are given.
+ */
 export class CloudflareSetup extends BaseComponent<CloudflareSetupArgs> {
   public readonly zone?: CloudflareZone;
   public readonly zeroTrust?: CloudflareZeroTrustAccount;

@@ -1,7 +1,10 @@
 export const ZONE_SCOPE = 'com.cloudflare.api.account.zone';
 export const ACCOUNT_SCOPE = 'com.cloudflare.api.account';
 
-/** The fixed read list of the monitoring token. Never add an Edit/Write group, `Zero Trust: PII Read` or `Access: Keys Read`. */
+/**
+ * The fixed read list of the monitoring token.
+ * Never add an Edit/Write group, `Zero Trust: PII Read` or `Access: Keys Read`.
+ */
 export const READ_ONLY_PERMISSIONS = {
   zone: [
     'Zone Read',
@@ -54,7 +57,10 @@ export function resolvePermissionGroups(
       return group ? [{ id: group.id }] : [];
     });
 
-  const resolved = { zone: pick(wanted.zone, ZONE_SCOPE, 'zone'), account: pick(wanted.account, ACCOUNT_SCOPE, 'account') };
+  const resolved = {
+    zone: pick(wanted.zone, ZONE_SCOPE, 'zone'),
+    account: pick(wanted.account, ACCOUNT_SCOPE, 'account'),
+  };
   if (missing.length) {
     throw new Error(`Cloudflare does not offer these read-only token permissions: ${missing.join(', ')}`);
   }
