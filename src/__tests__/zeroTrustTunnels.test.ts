@@ -10,10 +10,12 @@ import {
   ofType,
   optionsOf,
   resetCloud,
+  runInOwnProcess,
   vaultSecretsOf,
   Deployment,
 } from './harness';
 import { CloudflareZeroTrustAccount, CloudflareZeroTrustAccountArgs, zeroTrust } from '../index';
+import type { TunnelPlan, TunnelResult } from './support/deployTunnelRoutes';
 
 beforeEach(resetCloud);
 
@@ -43,7 +45,8 @@ const routes = (...fqdns: string[]) =>
 /** `name → ingresses` of every tunnel ingress config written in a deployment. */
 const ingressByConfig = (d: Deployment<unknown>) =>
   Object.fromEntries(ofType(d, CONFIG).map((r) => [r.name, r.inputs.config.ingresses]));
-const dnsWrites = (d: Deployment<unknown>) => d.apiCalls.filter((c) => /\/dns_records/.test(c.url));
+/** A deployment expected to fail runs in its own process: Pulumi reports the failure as unhandled rejections. */
+const inOwnProcess = (plan: TunnelPlan) => runInOwnProcess<TunnelResult>('deployTunnelRoutes.ts', JSON.stringify(plan));
 
 const WEB_CONFIG = 'drunk-prod-web-private-app-public-routes-public-routes';
 const API_CONFIG = 'drunk-prod-api-private-app-public-routes-public-routes';
@@ -153,36 +156,38 @@ describe('@new Item 4: the CNAME is the full hostname in the CLOUDFLARE_ZONE_ID 
     expect(Object.keys(ingressByConfig(d))).toEqual(['web-public-routes']);
   });
 
-  it('D11: a host in another zone fails the deploy and writes no DNS record and no ingress', async () => {
-    const d = await routes('ok.drunkcoding.net', 'app.other.com');
-    expect(d.failures).toEqual([outsideZone('app.other.com')]);
-    expect(dnsWrites(d)).toEqual([]);
-    expect(ofType(d, CONFIG)).toEqual([]);
-    expect(dnsRecordsIn(ZONE_ID)).toEqual([]);
+  it('D11: a host in another zone fails the deploy and writes no DNS record and no ingress', () => {
+    const r = inOwnProcess({ hosts: [host('ok.drunkcoding.net'), host('app.other.com')] });
+    expect(r.errors).toEqual([outsideZone('app.other.com')]);
+    expect(r.dnsWrites).toEqual([]);
+    expect(r.configs).toEqual([]);
+    expect(r.records).toEqual([]);
   });
 
-  it('D11: on an account tunnel, one app with an outside host stops every app of the tunnel', async () => {
-    const d = await account({
-      tunnels: [
-        {
-          name: 'app',
-          applications: [
-            { name: 'Web', publicHostNames: [host('web.drunkcoding.net')] },
-            { name: 'Api', anonymousHostNames: [host('api.other.com')] },
-          ],
-        },
-      ],
+  it('D11: on an account tunnel, one app with an outside host stops every app of the tunnel', () => {
+    const r = inOwnProcess({
+      account: {
+        tunnels: [
+          {
+            name: 'app',
+            applications: [
+              { name: 'Web', publicHostNames: [host('web.drunkcoding.net')] },
+              { name: 'Api', anonymousHostNames: [host('api.other.com')] },
+            ],
+          },
+        ],
+      },
     });
-    expect(d.failures).toEqual([outsideZone('api.other.com')]);
-    expect(dnsWrites(d)).toEqual([]);
-    expect(ofType(d, CONFIG)).toEqual([]);
+    expect(r.errors).toEqual([outsideZone('api.other.com')]);
+    expect(r.dnsWrites).toEqual([]);
+    expect(r.configs).toEqual([]);
   });
 
-  it('D12: a name that only ends with the zone text is outside the zone', async () => {
-    const d = await routes('evildrunkcoding.net');
-    expect(d.failures).toEqual([outsideZone('evildrunkcoding.net')]);
-    expect(dnsWrites(d)).toEqual([]);
-    expect(ofType(d, CONFIG)).toEqual([]);
+  it('D12: a name that only ends with the zone text is outside the zone', () => {
+    const r = inOwnProcess({ hosts: [host('evildrunkcoding.net')] });
+    expect(r.errors).toEqual([outsideZone('evildrunkcoding.net')]);
+    expect(r.dnsWrites).toEqual([]);
+    expect(r.configs).toEqual([]);
   });
 
   it('D12: the zone match ignores case, and the CNAME name is lower case', async () => {
