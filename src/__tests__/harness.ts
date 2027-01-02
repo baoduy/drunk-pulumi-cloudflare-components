@@ -75,13 +75,14 @@ export interface ApiCall {
   body?: any;
 }
 
+type DynamicProvider = pulumi.dynamic.ResourceProvider;
+
 interface EngineState {
   id: string;
   inputs: Record<string, any>;
   outputs: Record<string, any>;
+  provider?: DynamicProvider;
 }
-
-type DynamicProvider = pulumi.dynamic.ResourceProvider;
 
 // ---- fake engine state (reset per test) --------------------------------------------------
 let engineState = new Map<string, EngineState>();
@@ -91,6 +92,7 @@ let captured: pulumi.Resource[] = [];
 let catalogue: PermissionGroup[] = [...PERMISSION_CATALOGUE];
 let permissionGroupsFailure: string | undefined;
 let apiCalls: ApiCall[] = [];
+let apiFailures: Array<{ method: string; url: RegExp; message: string }> = [];
 let logLines: string[] = [];
 let sequence = 0;
 let tokensCreated = 0;
@@ -165,7 +167,12 @@ pulumi.runtime.setMocks(
         provider && isOwnProvider(provider)
           ? await applyDynamic(prev, provider, inputs)
           : applyCustom(prev, key, args.type, inputs);
-      engineState.set(key, { id: result.id, inputs, outputs: result.outputs });
+      engineState.set(key, {
+        id: result.id,
+        inputs,
+        outputs: result.outputs,
+        provider: provider && isOwnProvider(provider) ? provider : undefined,
+      });
       registered.push({ type: args.type, name: args.name, id: result.id, inputs, outputs: result.outputs });
       return { id: result.id, state: result.outputs };
     },
@@ -185,10 +192,74 @@ pulumi.runtime.setMocks(
 // ---- fake Cloudflare REST API (global fetch) ---------------------------------------------
 export const TUNNEL_TOKEN = 'cf-tunnel-token-value';
 
-const apiResult = (call: ApiCall): unknown => {
-  if (/\/cfd_tunnel\/[^/]+\/token$/.test(call.url)) return TUNNEL_TOKEN;
-  if (call.method === 'GET') return [];
-  return { id: `api-${apiCalls.length}`, ...(call.body ?? {}) };
+/** A DNS record as the fake Cloudflare zone stores it: `name` is the full name, as Cloudflare returns it. */
+export interface FakeDnsRecord {
+  id: string;
+  type: string;
+  name: string;
+  content: string;
+  [field: string]: unknown;
+}
+
+let zoneNames: Record<string, string> = { [ZONE_ID]: ZONE_NAME };
+let dnsStore = new Map<string, FakeDnsRecord[]>();
+
+/** Cloudflare stores a relative name (`api`, `@`) as the full name in the zone. */
+const fullName = (name: string, zone: string) => {
+  const n = name.toLowerCase().replace(/\.$/, '');
+  return n === '@' || n === zone ? zone : n.endsWith(`.${zone}`) ? n : `${n}.${zone}`;
+};
+
+type ApiAnswer = { status: number; result?: unknown; error?: string };
+
+/** The zone (`GET /zones/<id>`) and its DNS records (`/zones/<id>/dns_records[/<record id>]`). */
+const dnsAnswer = (call: ApiCall): ApiAnswer | undefined => {
+  const url = new URL(call.url);
+  const m = /\/zones\/([^/]+)(\/dns_records(?:\/([^/]+))?)?$/.exec(url.pathname);
+  if (!m) return undefined;
+  const [, zoneId, dns, recordId] = m;
+  const zone = zoneNames[zoneId];
+  if (!zone) return { status: 404, error: `zone ${zoneId} not found` };
+  if (!dns) return call.method === 'GET' ? { status: 200, result: { id: zoneId, name: zone } } : undefined;
+
+  const records = dnsStore.get(zoneId) ?? [];
+  dnsStore.set(zoneId, records);
+  const index = records.findIndex((r) => r.id === recordId);
+  switch (call.method) {
+    case 'GET': {
+      const perPage = Number(url.searchParams.get('per_page') ?? 100);
+      const page = Number(url.searchParams.get('page') ?? 1);
+      return { status: 200, result: records.slice((page - 1) * perPage, page * perPage) };
+    }
+    case 'POST': {
+      const record = { ...call.body, id: `api-${apiCalls.length}`, name: fullName(call.body.name, zone) };
+      const same = (r: FakeDnsRecord) => r.type === record.type && r.name === record.name && r.content === record.content;
+      if (records.some(same)) return { status: 400, error: 'An identical record already exists.' };
+      records.push(record);
+      return { status: 200, result: record };
+    }
+    case 'PUT': {
+      if (index < 0) return { status: 404, error: `record ${recordId} not found` };
+      records[index] = { ...call.body, id: recordId, name: fullName(call.body.name, zone) };
+      return { status: 200, result: records[index] };
+    }
+    case 'DELETE': {
+      if (index < 0) return { status: 404, error: `record ${recordId} not found` };
+      records.splice(index, 1);
+      return { status: 200, result: { id: recordId } };
+    }
+  }
+  return undefined;
+};
+
+const apiAnswer = (call: ApiCall): ApiAnswer => {
+  const failure = apiFailures.find((f) => f.method === call.method && f.url.test(call.url));
+  if (failure) return { status: 400, error: failure.message };
+  const dns = dnsAnswer(call);
+  if (dns) return dns;
+  if (/\/cfd_tunnel\/[^/]+\/token$/.test(call.url)) return { status: 200, result: TUNNEL_TOKEN };
+  if (call.method === 'GET') return { status: 200, result: [] };
+  return { status: 200, result: { id: `api-${apiCalls.length}`, ...(call.body ?? {}) } };
 };
 
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
@@ -198,8 +269,11 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     body: init?.body ? JSON.parse(String(init.body)) : undefined,
   };
   apiCalls.push(call);
-  const payload = JSON.stringify({ success: true, errors: [], messages: [], result: apiResult(call) });
-  return new Response(payload, { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const { status, result, error } = apiAnswer(call);
+  const payload = error
+    ? JSON.stringify({ success: false, errors: [{ code: 1000, message: error }], messages: [], result: null })
+    : JSON.stringify({ success: true, errors: [], messages: [], result });
+  return new Response(payload, { status, headers: { 'Content-Type': 'application/json' } });
 }) as typeof fetch;
 
 // ---- fake Cloudflare SDK client: every call answers with a plain object --------------------
@@ -243,9 +317,30 @@ export function resetCloud(): void {
   catalogue = [...PERMISSION_CATALOGUE];
   permissionGroupsFailure = undefined;
   apiCalls = [];
+  apiFailures = [];
   logLines = [];
   sequence = 0;
   tokensCreated = 0;
+  zoneNames = { [ZONE_ID]: ZONE_NAME };
+  dnsStore = new Map();
+}
+
+/** The fake account also holds the zone `id` named `name`. */
+export function addZone(id: string, name: string): void {
+  zoneNames[id] = name;
+}
+
+/** DNS records that already exist in a zone, in the order Cloudflare lists them. */
+export function seedDnsRecords(zoneId: string, records: FakeDnsRecord[]): void {
+  dnsStore.set(zoneId, [...(dnsStore.get(zoneId) ?? []), ...records]);
+}
+
+/** The DNS records a zone holds now. */
+export const dnsRecordsIn = (zoneId: string): FakeDnsRecord[] => [...(dnsStore.get(zoneId) ?? [])];
+
+/** Every REST call with this method whose URL matches `url` fails with `message`. */
+export function failApi(method: string, url: RegExp, message: string): void {
+  apiFailures.push({ method, url, message });
 }
 
 /** Cloudflare stops offering a permission group (at every scope, or one). */
@@ -315,6 +410,15 @@ export async function deploy<T>(build: (opts: pulumi.ComponentResourceOptions) =
   return deployment;
 }
 
+/** Runs one `pulumi destroy`: this package's own providers delete what they manage. */
+export async function destroy(): Promise<{ apiCalls: ApiCall[]; errors: unknown[] }> {
+  apiCalls = [];
+  const errors: unknown[] = [];
+  for (const s of engineState.values()) await s.provider?.delete?.(s.id, s.outputs).catch((e) => errors.push(e));
+  engineState = new Map();
+  return { apiCalls: [...apiCalls], errors };
+}
+
 /** Resolves every Output nested in a value (e.g. a component's `getOutputs()`). */
 export function resolveAll<T>(value: T): Promise<pulumi.Unwrap<T>> {
   return new Promise((resolve) => pulumi.output(value).apply((v) => resolve(v as pulumi.Unwrap<T>)));
@@ -334,8 +438,6 @@ export const vaultSecretsOf = (d: Deployment<unknown>) =>
     .map((r) => ({ vaultName: r.inputs.vaultName, name: r.inputs.name, value: r.inputs.value }));
 
 export const permissionName = (id: string) => PERMISSION_CATALOGUE.find((g) => g.id === id)?.name;
-
-const zoneNames: Record<string, string> = { [ZONE_ID]: ZONE_NAME };
 
 /** DNS records the fake Cloudflare API was asked to create, with the name of their zone. */
 export const dnsRecordsCreated = (d: Deployment<unknown>) =>
