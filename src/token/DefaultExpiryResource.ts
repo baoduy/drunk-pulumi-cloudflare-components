@@ -24,6 +24,6 @@ export class DefaultExpiryResource extends BaseResource<object, DefaultExpiryOut
   declare readonly expiresOn: pulumi.Output<string>;
 
   constructor(name: string, opts?: pulumi.CustomResourceOptions) {
-    super(new DefaultExpiryProvider(), name, { expiresOn: undefined }, opts);
+    super(new DefaultExpiryProvider(), `drunk:cloudflare:DefaultExpiry:${name}`, { expiresOn: undefined }, opts);
   }
 }
