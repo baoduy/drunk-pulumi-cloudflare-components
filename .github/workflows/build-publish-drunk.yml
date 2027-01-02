@@ -39,7 +39,7 @@ jobs:
           search_commit_body: false
 
       - name: Set NEXT_VERSION
-        run: echo "NEXT_VERSION=${{ steps.version.outputs.version }}" >> $GITHUB_ENV
+        run: echo "NEXT_VERSION=${{ steps.version.outputs.version }}" >> "$GITHUB_ENV"
 
       - name: Print the version
         run: echo ${{ steps.version.outputs.version }}
@@ -58,18 +58,23 @@ jobs:
       #            ${{ runner.os }}-build-
       #            ${{ runner.os }}-
 
-      - uses: actions/setup-node@v3
+      - uses: actions/setup-node@v4
         with:
-          node-version: 20
-          registry-url: 'https://registry.npmjs.org/'
+          node-version: 22
+
+      # Trusted publishing requires npm >=11.5.1; do not configure token authentication.
+      - name: Install npm for trusted publishing
+        run: |
+          npm install --global npm@11.7.0
+          npm --version
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v2
+        uses: pnpm/action-setup@v4
         with:
-          version: 8
+          version: 11
 
       - name: Cache pnpm modules
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: ~/.pnpm-store
           key: ${{ runner.os }}-pnpm-${{ hashFiles('**/pnpm-lock.yaml') }}
@@ -105,10 +110,5 @@ jobs:
 
       - name: Publish to npm
         if: ${{ env.Enable_Release == 'true' }}
-        run: |
-          cd ./bin
-          pnpm config set //registry.npmjs.org/:_authToken=$NODE_AUTH_TOKEN
-          pnpm config set scope "@drunk-pulumi"
-          pnpm publish --access public --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        working-directory: ./bin
+        run: npm publish --access public --registry https://registry.npmjs.org/
