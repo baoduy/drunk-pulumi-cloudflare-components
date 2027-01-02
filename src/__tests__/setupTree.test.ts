@@ -32,3 +32,11 @@ it('stamps the default expiry as an RFC 3339 date without milliseconds', async (
 
   expect(ofType(d, ACCOUNT_TOKEN_TYPE).map((t) => t.inputs.expiresOn)).toEqual(['2028-01-10T08:30:15Z']);
 });
+
+it('names the token as given instead of "<setup name>-readonly"', async () => {
+  const d = await deploy(
+    (opts) => new CloudflareSetup('drunk-prod', { readOnlyToken: { name: 'ai-monitor' }, vaultInfo: VAULT }, opts),
+  );
+
+  expect(ofType(d, ACCOUNT_TOKEN_TYPE).map((t) => t.inputs.name)).toEqual(['ai-monitor']);
+});
