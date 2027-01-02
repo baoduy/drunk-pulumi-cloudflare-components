@@ -174,7 +174,7 @@ describe('@unit Scenario: The tunnel route configuration still creates one DNS r
         ),
     );
 
-    // Then it creates 2 proxied CNAME records, "app" and "api", that point to the "drunk-tunnel" tunnel address
+    // Then it creates 2 proxied CNAME records, "app.drunkcoding.net" and "api.drunkcoding.net", that point to the "drunk-tunnel" tunnel address
     expect(d.error).toBeUndefined();
     expect(d.failures).toEqual([]);
     const created = d.apiCalls
@@ -182,8 +182,8 @@ describe('@unit Scenario: The tunnel route configuration still creates one DNS r
       .map(({ body }) => ({ type: body.type, name: body.name, content: body.content, proxied: body.proxied }))
       .sort((a, b) => a.name.localeCompare(b.name));
     expect(created).toEqual([
-      { type: 'CNAME', name: 'api', content: 'drunk-tunnel.cfargotunnel.com', proxied: true },
-      { type: 'CNAME', name: 'app', content: 'drunk-tunnel.cfargotunnel.com', proxied: true },
+      { type: 'CNAME', name: 'api.drunkcoding.net', content: 'drunk-tunnel.cfargotunnel.com', proxied: true },
+      { type: 'CNAME', name: 'app.drunkcoding.net', content: 'drunk-tunnel.cfargotunnel.com', proxied: true },
     ]);
   });
 });
