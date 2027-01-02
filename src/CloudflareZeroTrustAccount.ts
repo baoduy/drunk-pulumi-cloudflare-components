@@ -3,7 +3,7 @@ import * as pulumi from '@pulumi/pulumi';
 import * as cf from '@pulumi/cloudflare';
 import {AppRegistration, AzRole, createCloudflareAzIdentity} from '@drunk-pulumi/azure-components/azAd';
 import {RandomPassword} from '@drunk-pulumi/azure-components/common';
-import {VaultSecret} from '@drunk-pulumi/azure-components/vault';
+import {VaultSecret, vaultHelpers} from '@drunk-pulumi/azure-components/vault';
 import * as types from './types';
 import {
     ZeroTrustAccessWarpResource,
@@ -13,6 +13,8 @@ import {
     ZeroTrustDeviceSettingsResource,
     ZeroTrustGatewayCertificateActivationResource,
     ZeroTrustPoliciesImportResource,
+    ZeroTunnelRouteConfig,
+    PublicHostNameArgs,
 } from './zeroTrust';
 import * as cidrTools from './cidr-tools';
 import {accountHelper, libs} from './helpers';
@@ -54,12 +56,39 @@ export interface CloudflareZeroTrustAccountArgs extends types.WithVaultInfo {
     };
 }
 
-type TunnelOutputType = { id: pulumi.Output<string>; vaultSecretName: string };
+/** `vaultSecretName` is the Key Vault secret holding the tunnel token; absent without `vaultInfo`. */
+type TunnelOutputType = { id: pulumi.Output<string>; vaultSecretName?: string };
 type DevicesPostureRulesType = {
     warp: cf.ZeroTrustDevicePostureRule;
     gateway: cf.ZeroTrustDevicePostureRule;
     intune?: cf.ZeroTrustDevicePostureRule;
 };
+
+/**
+ * A tunnel app of the account. Cloudflare keeps ONE configuration per tunnel and each write replaces it, so every
+ * app's route config writes the same document: all public + anonymous hosts of the tunnel's apps. A config is never
+ * deleted from Cloudflare (`retainOnDelete`), since a delete resets the whole tunnel; a tunnel whose last public app
+ * is removed keeps its last ingress. Same types and resource names as a standalone app, so existing URNs stay.
+ */
+function createAccountTunnelApp(tunnelHosts: PublicHostNameArgs[], ...args: ConstructorParameters<typeof ZeroTrustApplication>) {
+    class AccountTunnelRouteConfig extends ZeroTunnelRouteConfig {
+        protected ingressHosts() {
+            return tunnelHosts;
+        }
+
+        protected ingressOptions() {
+            return {...super.ingressOptions(), retainOnDelete: true};
+        }
+    }
+
+    class AccountTunnelApp extends ZeroTrustApplication {
+        protected createRouteConfig(...routeArgs: ConstructorParameters<typeof ZeroTunnelRouteConfig>) {
+            return new AccountTunnelRouteConfig(...routeArgs);
+        }
+    }
+
+    return new AccountTunnelApp(...args);
+}
 
 export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrustAccountArgs> {
     public readonly organization?: cf.ZeroTrustOrganization;
@@ -237,21 +266,24 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
             `${this.name}-gateway-settings`,
             {
                 accountId: this.accountId!,
-                settings: {
-                    activityLog: {enabled: true},
-                    certificate: {id: cert.id},
-                    antivirus: {
-                        enabledDownloadPhase: true,
-                        enabledUploadPhase: true,
-                        failClosed: false,
-                        notificationSettings: {enabled: true},
+                // A top-level key the user sets replaces its default whole; the other defaults stay.
+                settings: pulumi.all([
+                    {
+                        activityLog: {enabled: true},
+                        certificate: {id: cert.id},
+                        antivirus: {
+                            enabledDownloadPhase: true,
+                            enabledUploadPhase: true,
+                            failClosed: false,
+                            notificationSettings: {enabled: true},
+                        },
+                        bodyScanning: {inspectionMode: 'shallow'},
+                        //browserIsolation:{nonIdentityEnabled:false,urlBrowserIsolationEnabled:true},
+                        inspection: {mode: 'dynamic'},
+                        protocolDetection: {enabled: true},
                     },
-                    bodyScanning: {inspectionMode: 'shallow'},
-                    //browserIsolation:{nonIdentityEnabled:false,urlBrowserIsolationEnabled:true},
-                    inspection: {mode: 'dynamic'},
-                    protocolDetection: {enabled: true},
-                    ...gatewaySettings,
-                },
+                    gatewaySettings?.settings,
+                ]).apply(([defaults, user]) => ({...defaults, ...user})),
             },
             {dependsOn: cert, parent: this},
         );
@@ -527,10 +559,12 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
                                 policies,
                                 defaultVnet,
                                 tunnel,
+                                tunnelHosts,
                                 ...others
                             }: TunnelAppArgs & {
         defaultVnet: cf.ZeroTrustTunnelCloudflaredVirtualNetwork;
         tunnel: cf.ZeroTrustTunnelCloudflared;
+        tunnelHosts: PublicHostNameArgs[];
     }) {
         const policyIds: pulumi.Input<string>[] = [];
 
@@ -557,7 +591,8 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
             policyIds.push(appPolicy.id);
         }
 
-        return new ZeroTrustApplication(
+        return createAccountTunnelApp(
+            tunnelHosts,
             `${this.name}-${name.replace(/\s+/g, '').toLowerCase()}-private-app`,
             {
                 name,
@@ -598,7 +633,8 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
 
         //private routes
         if (applications && applications.length > 0) {
-            applications.forEach((app) => this.createTunnelApp({...app, defaultVnet, tunnel}));
+            const tunnelHosts = applications.flatMap((a) => [...(a.publicHostNames ?? []), ...(a.anonymousHostNames ?? [])]);
+            applications.forEach((app) => this.createTunnelApp({...app, defaultVnet, tunnel, tunnelHosts}));
         }
 
         if (vaultInfo) {
@@ -614,7 +650,9 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
             );
         }
 
-        return {id: tunnel.id, vaultSecretName: `${this.name}-${name}-token`};
+        return vaultInfo
+            ? {id: tunnel.id, vaultSecretName: vaultHelpers.getSecretName(`${this.name}-${name}-token`)}
+            : {id: tunnel.id};
     }
 
     private createTunnels() {
@@ -625,8 +663,7 @@ export class CloudflareZeroTrustAccount extends BaseComponent<CloudflareZeroTrus
         const cfTunnels: Record<string, TunnelOutputType> = {};
 
         for (const t of tunnels) {
-            const tunnel = this.createTunnel(t, defaultNetwork);
-            cfTunnels[t.name] = {id: tunnel.id, vaultSecretName: `${this.name}-${t.name}-token`};
+            cfTunnels[t.name] = this.createTunnel(t, defaultNetwork);
         }
 
         return {defaultNetwork, tunnels: cfTunnels};
