@@ -1,5 +1,5 @@
 import * as pulumi from '@pulumi/pulumi';
-import {BaseOptions, BaseProvider, BaseResource} from '../base';
+import {BaseOptions, BaseProvider, BaseResource, commonHelpers} from '../base';
 import {domainHelper} from '../helpers';
 
 export interface DnsRecordInput {
@@ -25,20 +25,31 @@ export interface DnsRecordsOutputs extends DnsRecordsInputs {
     recordIds: string[];
 }
 
-const listDnsRecords = async (zoneId: string): Promise<any[]> => {
-    try {
-        const rs = await domainHelper.request('dns_records', 'GET');
-        return Array.isArray(rs) ? rs : [];
-    } catch (error) {
-        console.warn(`Failed to list DNS records for zone ${zoneId}:`, error);
-        return [];
+/** A DNS record as Cloudflare lists it: `name` is the full name. */
+type ExistingRecord = DnsRecordInput & { id: string };
+
+// Cloudflare's default page size for listing DNS records.
+const PER_PAGE = 100;
+
+const zoneUrl = (zoneId: string, path = '') => `${commonHelpers.cloudflareApiBaseUrl}/zones/${zoneId}${path}`;
+
+const getZoneName = async (zoneId: string): Promise<string> =>
+    ((await domainHelper.request(zoneUrl(zoneId), 'GET')).name as string).toLowerCase();
+
+const listDnsRecords = async (zoneId: string): Promise<ExistingRecord[]> => {
+    const records: ExistingRecord[] = [];
+    for (let page = 1; ; page++) {
+        const rs = await domainHelper.request(zoneUrl(zoneId, `/dns_records?per_page=${PER_PAGE}&page=${page}`), 'GET');
+        records.push(...rs);
+        if (rs.length < PER_PAGE) return records;
     }
 };
 
 const buildDnsRecordBody = (record: DnsRecordInput) => ({
     type: record.type,
     name: record.name,
-    content: record.content.split('/')[0],
+    // an IP may carry a CIDR suffix; every other type's value is sent intact
+    content: record.type === 'A' || record.type === 'AAAA' ? record.content.replace(/\/\d+$/, '') : record.content,
     ttl: record.ttl || 100,
     proxied: record.proxied ?? false,
     priority: record.priority,
@@ -47,10 +58,10 @@ const buildDnsRecordBody = (record: DnsRecordInput) => ({
 
 const upsertDnsRecord = async (zoneId: string, record: DnsRecordInput, recordId?: string): Promise<any> => {
     const method = recordId ? 'PUT' : 'POST';
-    const path = recordId ? `dns_records/${recordId}` : `dns_records`;
+    const path = recordId ? `/dns_records/${recordId}` : `/dns_records`;
 
     try {
-        return await domainHelper.request(path, method, buildDnsRecordBody(record));
+        return await domainHelper.request(zoneUrl(zoneId, path), method, buildDnsRecordBody(record));
     } catch (error) {
         const action = recordId ? 'updating' : 'creating';
         throw new Error(`Error ${action} DNS record: ${error}`);
@@ -59,63 +70,94 @@ const upsertDnsRecord = async (zoneId: string, record: DnsRecordInput, recordId?
 
 const deleteDnsRecord = async (zoneId: string, recordId: string): Promise<void> => {
     try {
-        await domainHelper.request(`dns_records/${recordId}`, 'DELETE');
+        await domainHelper.request(zoneUrl(zoneId, `/dns_records/${recordId}`), 'DELETE');
     } catch (error) {
         throw new Error(`Error deleting DNS record: ${error}`);
     }
 };
 
-const findExistingRecord = (records: Array<DnsRecordInput & { id: string }>, record: DnsRecordInput): any => {
-    return records.find((r) => {
-        // Normalize both names and extract subdomain (first part before the domain)
-        const splits = r.name.toLowerCase().split('.');
-        const existingName = splits.length > 2 ? splits[0] : '@';
-        const inputName = record.name.toLowerCase();
-
-        return existingName === inputName && r.type.toUpperCase() === record.type.toUpperCase();
-    });
+/** The full name in the zone: `@` is the apex, a name outside the zone is relative to it. */
+const fullName = (name: string, zone: string) => {
+    const n = name.toLowerCase().replace(/\.$/, '');
+    if (n === '@') return zone;
+    return n === zone || n.endsWith(`.${zone}`) ? n : `${n}.${zone}`;
 };
 
-const performUpsert = async (zoneId: string, record: DnsRecordInput, recordId?: string): Promise<any> => {
-    try {
-        return await upsertDnsRecord(zoneId, record, recordId);
-    } catch (error: any) {
-        // If we get "identical record already exists" error, try to find and update it
-        if (error.message?.includes('identical record already exists')) {
-            const allRecords = await listDnsRecords(zoneId);
-            const existingRecord = findExistingRecord(allRecords, record);
+// Cloudflare returns TXT content quoted.
+const unquote = (content: string) => content.replace(/^"(.*)"$/, '$1');
 
-            if (existingRecord?.id) {
-                return await upsertDnsRecord(zoneId, record, existingRecord.id);
+/**
+ * The existing record each entry takes, or undefined to create one. An entry takes a record of its full name and
+ * type that no other entry took: one with equal content first, then any.
+ */
+const findExistingRecords = (existing: ExistingRecord[], records: DnsRecordInput[], zone: string, taken: Set<string>) => {
+    const matches: Array<ExistingRecord | undefined> = records.map(() => undefined);
+    const sameContent = (r: ExistingRecord, record: DnsRecordInput) =>
+        unquote(r.content) === unquote(buildDnsRecordBody(record).content);
+
+    for (const pass of [sameContent, () => true]) {
+        records.forEach((record, i) => {
+            matches[i] ??= existing.find(
+                (r) =>
+                    !taken.has(r.id) &&
+                    r.type.toUpperCase() === record.type &&
+                    fullName(r.name, zone) === fullName(record.name, zone) &&
+                    pass(r, record),
+            );
+            if (matches[i]) taken.add(matches[i]!.id);
+        });
+    }
+    return matches;
+};
+
+/** Creates the record, or updates `recordId`. Returns the id written and whether this call created it. */
+const performUpsert = async (zoneId: string, zone: string, record: DnsRecordInput, taken: Set<string>, recordId?: string) => {
+    try {
+        const result = await upsertDnsRecord(zoneId, record, recordId);
+        return { id: (recordId ?? result.id) as string, created: !recordId };
+    } catch (error: any) {
+        // the record appeared after we listed the zone (e.g. another resource created it): take it over
+        if (!recordId && error.message.includes('identical record already exists')) {
+            const [existing] = findExistingRecords(await listDnsRecords(zoneId), [record], zone, taken);
+            if (existing) {
+                await upsertDnsRecord(zoneId, record, existing.id);
+                return { id: existing.id, created: false };
             }
         }
-        console.warn(error);
+        throw error;
     }
 };
+
+const zoneOf = (inputs: DnsRecordsInputs) => inputs.zoneId || commonHelpers.cloudflareZoneId;
 
 class DnsRecordsProvider extends BaseProvider<DnsRecordsInputs, DnsRecordsOutputs> {
     constructor(private name: string) {
         super();
     }
 
-    public async create(inputs: DnsRecordsInputs): Promise<pulumi.dynamic.CreateResult> {
-        const existingRecords = await listDnsRecords(inputs.zoneId);
+    /**
+     * Writes every entry and returns the ids this resource manages: the records it created, plus the `managed` ids it
+     * still holds. A record it adopted is written but never managed, so it is never deleted. Throws on any failure.
+     */
+    private async write(inputs: DnsRecordsInputs, managed: Set<string>): Promise<string[]> {
+        const zoneId = zoneOf(inputs);
+        const zone = await getZoneName(zoneId);
+        const taken = new Set<string>();
+        const matches = findExistingRecords(await listDnsRecords(zoneId), inputs.records, zone, taken);
 
         const recordIds: string[] = [];
-
-        for (const record of inputs.records) {
-            // Check if record already exists
-            const existing = findExistingRecord(existingRecords, record);
-
-            // Upsert: create if not exists, update if exists
-            const result = await performUpsert(inputs.zoneId, record, existing?.id);
-            if (result && result.id) {
-                recordIds.push(result.id);
-            }
+        for (const [i, record] of inputs.records.entries()) {
+            const {id, created} = await performUpsert(zoneId, zone, record, taken, matches[i]?.id);
+            if (created || managed.has(id)) recordIds.push(id);
         }
+        return recordIds;
+    }
+
+    public async create(inputs: DnsRecordsInputs): Promise<pulumi.dynamic.CreateResult> {
+        const recordIds = await this.write(inputs, new Set());
 
         return {
-            id: inputs.zoneId,
+            id: zoneOf(inputs),
             outs: {
                 ...inputs,
                 recordIds,
@@ -128,29 +170,25 @@ class DnsRecordsProvider extends BaseProvider<DnsRecordsInputs, DnsRecordsOutput
         olds: DnsRecordsOutputs,
         news: DnsRecordsInputs,
     ): Promise<pulumi.dynamic.UpdateResult> {
-        // Get the result from create (which handles upsert)
-        const createResult = await this.create(news);
+        // every write must succeed before anything is deleted
+        const recordIds = await this.write(news, new Set(olds.recordIds || []));
 
-        // Track which records we're managing
-        const managedRecordIds = new Set(olds.recordIds || []);
-        const newRecordIds = new Set((createResult.outs as DnsRecordsOutputs).recordIds || []);
-
-        // Delete records that are no longer in the input
-        for (const recordId of managedRecordIds) {
-            if (!newRecordIds.has(recordId)) {
-                await deleteDnsRecord(news.zoneId, recordId).catch(error => console.warn(`Failed to delete DNS record ${recordId}:`, error));
+        // Delete the records it created that are no longer in the input
+        for (const recordId of olds.recordIds || []) {
+            if (!recordIds.includes(recordId)) {
+                await deleteDnsRecord(zoneOf(olds), recordId).catch(error => console.warn(`Failed to delete DNS record ${recordId}:`, error));
             }
         }
 
         return {
-            outs: createResult.outs,
+            outs: {...news, recordIds},
         };
     }
 
     public async delete(id: string, props: DnsRecordsOutputs): Promise<void> {
-        // Delete all managed records
+        // Delete the records it created
         for (const recordId of props.recordIds || []) {
-            await deleteDnsRecord(props.zoneId, recordId).catch(error => console.warn(`Failed to delete DNS record ${recordId}:`, error));
+            await deleteDnsRecord(zoneOf(props), recordId).catch(error => console.warn(`Failed to delete DNS record ${recordId}:`, error));
         }
     }
 }
