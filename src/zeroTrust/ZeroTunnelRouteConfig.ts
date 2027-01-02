@@ -52,7 +52,7 @@ export class ZeroTunnelRouteConfig extends BaseComponent<ZeroTunnelRouteConfigAr
         if (!hosts || hosts.length === 0) return undefined;
 
         //create DNS
-        const dsn = hosts.map(h => new DnsRecordsResource(`${this.name}-dns-${h.fqdn}`, {
+        hosts.forEach(h => new DnsRecordsResource(`${this.name}-dns-${h.fqdn}`, {
                 records: [{
                     name: h.fqdn.split(".")[0],
                     type: 'CNAME',

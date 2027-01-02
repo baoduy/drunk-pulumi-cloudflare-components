@@ -16,6 +16,18 @@ export interface ZeroTrustPoliciesImportOutputs {
 
 }
 
+type GatewayRuleInput = ZeroTrustPoliciesImportInputs['gatewayRules'][number];
+type GatewayFilter = NonNullable<GatewayRuleInput['filters']>[number];
+
+/** Where `writeFilter` writes: the account, its rules as listed before the write, and the ids this resource manages. */
+type WriteTarget = {
+    cf: commonHelpers.CloudflareApi;
+    account_id: string;
+    existing: Cloudflare.ZeroTrust.Gateway.GatewayRule[];
+    namePrefix?: string;
+    managed: Set<string>;
+};
+
 /** Deletes every rule, counting one Cloudflare no longer has (404) as deleted; then throws naming each that failed. */
 const deleteRules = async (cf: commonHelpers.CloudflareApi, account_id: string, recordIds: string[]): Promise<void> => {
     const failed: string[] = [];
@@ -31,7 +43,7 @@ class ZeroTrustPoliciesImportProvider extends BaseProvider<
     ZeroTrustPoliciesImportInputs,
     ZeroTrustPoliciesImportOutputs
 > {
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 
@@ -50,37 +62,13 @@ class ZeroTrustPoliciesImportProvider extends BaseProvider<
         if (inputs.gatewayRules.length <= 0) return {accountId: account_id, recordIds};
 
         const list = await cf.zeroTrust.gateway.rules.list({account_id});
+        const target: WriteTarget = {cf, account_id, existing: list.result, namePrefix: inputs.namePrefix, managed};
         let precedence = inputs.startPrecedence ?? 5000000;
 
         for (const c of inputs.gatewayRules) {
             try {
                 for (const f of c.filters ?? []) {
-                    const unprefixed = `${f.toUpperCase()} ${c.name}`;
-                    const name = inputs.namePrefix ? `${inputs.namePrefix} ${unprefixed}` : unprefixed;
-                    const byName = (n: string) => list.result.find((i: any) => i.name && i.name.toLowerCase() === n.toLowerCase());
-                    //Also match the unprefixed name, so adding a prefix renames the rule instead of duplicating it.
-                    const existed = byName(name) ?? byName(unprefixed);
-
-                    if (existed) {
-                        await cf.zeroTrust.gateway.rules.update(existed.id!, {
-                            ...c,
-                            name,
-                            precedence: precedence++,
-                            //cannot update filters after created.
-                            filters: existed.filters,
-                            account_id
-                        });
-                        if (managed.has(existed.id!)) recordIds.push(existed.id!);
-                    } else {
-                        const record = await cf.zeroTrust.gateway.rules.create({
-                            ...c,
-                            name,
-                            precedence: precedence++,
-                            filters: [f],
-                            account_id
-                        });
-                        recordIds.push(record.id!);
-                    }
+                    recordIds.push(...(await this.writeFilter(target, c, f, precedence++)));
                 }
             } catch (error) {
                 throw new Error(`Error processing policy "${c.name}": ${error}`);
@@ -88,6 +76,37 @@ class ZeroTrustPoliciesImportProvider extends BaseProvider<
         }
 
         return {accountId: account_id, recordIds};
+    }
+
+    /** Writes `rule` for one `filter`; returns the id this resource manages for it, if any. */
+    private async writeFilter(target: WriteTarget, rule: GatewayRuleInput, filter: GatewayFilter, precedence: number): Promise<string[]> {
+        const {cf, account_id, existing, namePrefix, managed} = target;
+        const unprefixed = `${filter.toUpperCase()} ${rule.name}`;
+        const name = namePrefix ? `${namePrefix} ${unprefixed}` : unprefixed;
+        const byName = (n: string) => existing.find((i: any) => i.name && i.name.toLowerCase() === n.toLowerCase());
+        //Also match the unprefixed name, so adding a prefix renames the rule instead of duplicating it.
+        const existed = byName(name) ?? byName(unprefixed);
+
+        if (existed) {
+            await cf.zeroTrust.gateway.rules.update(existed.id!, {
+                ...rule,
+                name,
+                precedence,
+                //cannot update filters after created.
+                filters: existed.filters,
+                account_id
+            });
+            return managed.has(existed.id!) ? [existed.id!] : [];
+        }
+
+        const record = await cf.zeroTrust.gateway.rules.create({
+            ...rule,
+            name,
+            precedence,
+            filters: [filter],
+            account_id
+        });
+        return [record.id!];
     }
 
     public async update(id: string, olds: ZeroTrustPoliciesImportOutputs, news: ZeroTrustPoliciesImportInputs): Promise<pulumi.dynamic.UpdateResult<ZeroTrustPoliciesImportOutputs>> {

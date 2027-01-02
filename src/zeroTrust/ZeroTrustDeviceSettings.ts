@@ -29,7 +29,7 @@ export interface ZeroTrustDeviceSettingsOutputs extends ZeroTrustDeviceSettingsI
 }
 
 class ZeroTrustDeviceSettingsProvider extends BaseProvider<ZeroTrustDeviceSettingsInputs, ZeroTrustDeviceSettingsOutputs> {
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 
