@@ -358,8 +358,14 @@ describe('@new Item 4: ZeroTrustPoliciesImport deletes every rule it created, an
         'zeroTrust.gateway.rules.delete rule-2',
         'zeroTrust.gateway.rules.delete rule-3',
       ]);
+      // R4: the failed run left the state unchanged, so all three are still tracked and tried again;
+      // rule-2 and rule-3 are gone by now (404), which counts as deleted.
       expect(outcome.steps[2].errors).toEqual([]);
-      expect(deleted(2)).toEqual(['zeroTrust.gateway.rules.delete rule-1']);
+      expect(deleted(2)).toEqual([
+        'zeroTrust.gateway.rules.delete rule-1',
+        'zeroTrust.gateway.rules.delete rule-2',
+        'zeroTrust.gateway.rules.delete rule-3',
+      ]);
       expect(outcome.rules).toEqual([]);
     });
   });
