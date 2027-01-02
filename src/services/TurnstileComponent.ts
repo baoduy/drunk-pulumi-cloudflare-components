@@ -15,7 +15,7 @@ export interface TurnstileOutputs {
 }
 
 class TurnstileProvider extends BaseProvider<TurnstileInputs, TurnstileOutputs> {
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 

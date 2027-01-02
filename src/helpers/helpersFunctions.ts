@@ -1,5 +1,21 @@
-import * as fs from 'fs';
-import * as path from 'path';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+const readConfigFile = async (directory: string, file: string): Promise<any> => {
+    const content = await fs.promises.readFile(path.join(directory, file), 'utf-8');
+    let config = JSON.parse(content);
+    if (config.result)
+        config = config.result;
+
+    delete config.id;
+    if (config.traffic)
+        delete config.conditions;
+
+    if (!config.name) {
+        throw new Error('Missing "name" property: ' + file);
+    }
+    return config;
+};
 
 export const readConfigs = async (
     directory: string,
@@ -14,26 +30,11 @@ export const readConfigs = async (
     const files = await fs.promises.readdir(directory);
 
     for (const file of files) {
-        if (path.extname(file).toLowerCase() === '.json') {
-            try {
-                const filePath = path.join(directory, file);
-                const content = await fs.promises.readFile(filePath, 'utf-8');
-                let config = JSON.parse(content);
-                if (config.result)
-                    config = config.result;
-
-                delete config.id;
-                if (config.traffic)
-                    delete config.conditions;
-
-                if (!config.name) {
-                    throw new Error('Missing "name" property: ' + file);
-                }
-
-                rs.push(config);
-            } catch (error) {
-                console.error(`Error reading or parsing JSON file ${file}:`, error);
-            }
+        if (path.extname(file).toLowerCase() !== '.json') continue;
+        try {
+            rs.push(await readConfigFile(directory, file));
+        } catch (error) {
+            console.error(`Error reading or parsing JSON file ${file}:`, error);
         }
     }
 

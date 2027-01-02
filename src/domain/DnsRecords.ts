@@ -131,7 +131,7 @@ const performUpsert = async (zoneId: string, zone: string, record: DnsRecordInpu
 const zoneOf = (inputs: DnsRecordsInputs) => inputs.zoneId || commonHelpers.cloudflareZoneId;
 
 class DnsRecordsProvider extends BaseProvider<DnsRecordsInputs, DnsRecordsOutputs> {
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 

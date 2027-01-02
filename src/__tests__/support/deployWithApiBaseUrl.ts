@@ -19,7 +19,6 @@ void (async () => {
   const d = await deploy((opts) => new domain.DnsRecordsResource('app', { zoneId: ZONE_ID, records: [record] }, opts));
   await new Promise((r) => setTimeout(r, 200));
   const errors = [...new Set([...d.failures, ...unhandled])];
-  process.stdout.write(
-    `\nRESULT:${JSON.stringify({ errors, calls: d.apiCalls.map((c) => `${c.method} ${c.url}`) })}\n`,
-  );
+  const calls = d.apiCalls.map((c) => `${c.method} ${c.url}`);
+  process.stdout.write(`\nRESULT:${JSON.stringify({ errors, calls })}\n`);
 })();

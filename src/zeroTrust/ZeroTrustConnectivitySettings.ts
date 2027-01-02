@@ -11,7 +11,7 @@ export interface ZeroTrustConnectivitySettingsOutputs extends ZeroTrustConnectiv
 }
 
 class ZeroTrustConnectivitySettingsProvider extends BaseProvider<ZeroTrustConnectivitySettingsInputs, ZeroTrustConnectivitySettingsOutputs> {
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 

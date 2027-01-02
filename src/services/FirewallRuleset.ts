@@ -37,7 +37,7 @@ const getOrCreateRuleset = async (client: commonHelpers.CloudflareApi, inputs: F
 }
 
 class FirewallRulesetProvider extends BaseProvider<FirewallRulesetInputs, FirewallRulesetOutputs> {
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 
