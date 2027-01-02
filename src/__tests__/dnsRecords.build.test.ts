@@ -1,5 +1,5 @@
-// Build additions to the DnsRecords reproduction (DRK-3081): pin the CIDR strip and the TXT quote compare.
-import { ApiCall, ZONE_ID, deploy, dnsRecordsIn, resetCloud, seedDnsRecords } from './harness';
+// Build additions to the DnsRecords reproduction (DRK-3081): the CIDR strip, the TXT quote compare, an http:// API base.
+import { ApiCall, ZONE_ID, deploy, dnsRecordsIn, resetCloud, runInOwnProcess, seedDnsRecords } from './harness';
 import { domain } from '../index';
 
 const deployRecords = (records: domain.DnsRecordInput[]) =>
@@ -34,4 +34,18 @@ it('Q3: only quotes around the whole TXT value are ignored when comparing conten
     ['/zones/zone-0001/dns_records/tail-id', 'keep v=1'],
   ]);
   expect(dnsRecordsIn(ZONE_ID).map((r) => r.id)).toEqual(['first-id', 'tail-id', 'head-id']);
+});
+
+it('DRK-3082 2a: an http:// CLOUDFLARE_API_BASE_URL reaches /zones/<zoneId>/dns_records', () => {
+  const outcome = runInOwnProcess<{ errors: string[]; calls: string[] }>(
+    'deployWithApiBaseUrl.ts',
+    'http://api.test/client/v4',
+  );
+
+  expect(outcome.errors).toEqual([]);
+  expect(outcome.calls).toEqual([
+    'GET http://api.test/client/v4/zones/zone-0001',
+    'GET http://api.test/client/v4/zones/zone-0001/dns_records?per_page=100&page=1',
+    'POST http://api.test/client/v4/zones/zone-0001/dns_records',
+  ]);
 });
