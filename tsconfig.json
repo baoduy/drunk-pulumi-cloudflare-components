@@ -23,6 +23,7 @@
     "**/__tests__"
   ],
   "files": [
+    "src/CloudflareSetup.ts",
     "src/CloudflareZeroTrustAccount.ts",
     "src/CloudflareZone.ts",
     "src/base/BaseComponent.ts",
@@ -45,6 +46,9 @@
     "src/services/TurnstileComponent.ts",
     "src/services/index.ts",
     "src/services/ruleHelpers.ts",
+    "src/token/CloudflareReadOnlyToken.ts",
+    "src/token/DefaultExpiryResource.ts",
+    "src/token/permissions.ts",
     "src/types.ts",
     "src/zeroTrust/ZeroTrustAccessWarp.ts",
     "src/zeroTrust/ZeroTrustApplication.ts",
