@@ -1,13 +1,9 @@
 import {BaseComponent} from './base';
 import * as pulumi from '@pulumi/pulumi';
 import * as cf from '@pulumi/cloudflare';
-import {
-    AppRegistration,
-    AzRole,
-    createCloudflareAzIdentity,
-    RandomPassword,
-    VaultSecret,
-} from '@drunk-pulumi/azure-components';
+import {AppRegistration, AzRole, createCloudflareAzIdentity} from '@drunk-pulumi/azure-components/azAd';
+import {RandomPassword} from '@drunk-pulumi/azure-components/common';
+import {VaultSecret} from '@drunk-pulumi/azure-components/vault';
 import * as types from './types';
 import {
     ZeroTrustAccessWarpResource,
