@@ -17,16 +17,15 @@ it('R1: a TXT value ending in a CIDR suffix is sent intact', async () => {
 
 it('Q3: only quotes around the whole TXT value are ignored when comparing content', async () => {
   // Inner quotes are part of the value: neither record has the entry's content.
-  seedDnsRecords(ZONE_ID, [
-    { id: 'first-id', type: 'TXT', name: 'drunkcoding.net', content: 'v=x' },
-    { id: 'tail-id', type: 'TXT', name: 'drunkcoding.net', content: 'v="keep"' },
-    { id: 'head-id', type: 'TXT', name: 'drunkcoding.net', content: '"keep" v=1' },
-  ]);
+  const existing = { 'first-id': 'v=x', 'tail-id': 'v="keep"', 'head-id': '"keep" v=1' };
+  seedDnsRecords(
+    ZONE_ID,
+    Object.entries(existing).map(([id, content]) => ({ id, type: 'TXT', name: 'drunkcoding.net', content })),
+  );
 
-  const d = await deployRecords([
-    { type: 'TXT', name: '@', content: 'v=keep' },
-    { type: 'TXT', name: '@', content: 'keep v=1' },
-  ]);
+  const d = await deployRecords(
+    ['v=keep', 'keep v=1'].map((content) => ({ type: 'TXT' as const, name: '@', content })),
+  );
 
   expect(d.failures).toEqual([]);
   expect(d.apiCalls.filter((c) => c.method === 'PUT').map((c) => [path(c), c.body.content])).toEqual([

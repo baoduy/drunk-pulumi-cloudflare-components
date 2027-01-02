@@ -11,11 +11,15 @@ process.on('unhandledRejection', (e) => unhandled.push(e instanceof Error ? e.me
 
 void (async () => {
   // Loaded after the variable is set: a static import would load src/ first.
-  const { ZONE_ID, deploy } = await import('../harness');
-  const { domain } = await import('../../index');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { ZONE_ID, deploy } = require('../harness') as typeof import('../harness');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { domain } = require('../../index') as typeof import('../../index');
   const record = { type: 'A', name: 'api', content: '203.0.113.10' } as const;
   const d = await deploy((opts) => new domain.DnsRecordsResource('app', { zoneId: ZONE_ID, records: [record] }, opts));
   await new Promise((r) => setTimeout(r, 200));
   const errors = [...new Set([...d.failures, ...unhandled])];
-  process.stdout.write(`\nRESULT:${JSON.stringify({ errors, calls: d.apiCalls.map((c) => `${c.method} ${c.url}`) })}\n`);
+  process.stdout.write(
+    `\nRESULT:${JSON.stringify({ errors, calls: d.apiCalls.map((c) => `${c.method} ${c.url}`) })}\n`,
+  );
 })();

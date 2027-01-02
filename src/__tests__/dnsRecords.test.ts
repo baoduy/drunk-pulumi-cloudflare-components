@@ -229,22 +229,14 @@ describe('@new Item 4: every page of the zone is read', () => {
     expect(callsOf(d, 'POST')).toHaveLength(1);
   });
 
-  it('D7/D8: exactly per_page records → the matching last one is updated; one extra empty page at most', async () => {
-    seedDnsRecords(ZONE_ID, [...others(PER_PAGE - 1), apiRecord]);
-
-    const d = await deployRecords([api]);
-
-    ok(d);
-    expect(pages(d)).toEqual([
-      ['100', '1'],
-      ['100', '2'],
-    ]);
-    expect(callsOf(d, 'PUT').map(path)).toEqual(['/zones/zone-0001/dns_records/api-id']);
-    expect(callsOf(d, 'POST')).toEqual([]);
-  });
-
-  it('D7/D8: per_page + 1 records → the matching record on page 2 is updated, none created', async () => {
-    seedDnsRecords(ZONE_ID, [...others(PER_PAGE), apiRecord]);
+  it.each([
+    {
+      title: 'D7/D8: exactly per_page records → the matching last one is updated; one extra empty page at most',
+      before: PER_PAGE - 1,
+    },
+    { title: 'D7/D8: per_page + 1 records → the matching record on page 2 is updated, none created', before: PER_PAGE },
+  ])('$title', async ({ before }) => {
+    seedDnsRecords(ZONE_ID, [...others(before), apiRecord]);
 
     const d = await deployRecords([api]);
 
@@ -275,36 +267,35 @@ describe('@new Item 5: records match on the full name and type, one existing rec
     expect(callsOf(d, 'POST')).toEqual([]);
   });
 
-  it('D12: "a" matches a.<zone>, not a.b.<zone>', async () => {
-    seedDnsRecords(ZONE_ID, [
-      { id: 'ab-id', type: 'A', name: 'a.b.drunkcoding.net', content: '192.0.2.1' },
-      { id: 'a-id', type: 'A', name: 'a.drunkcoding.net', content: '192.0.2.2' },
-    ]);
+  it.each([
+    {
+      title: 'D12: "a" matches a.<zone>, not a.b.<zone>',
+      seed: [
+        { id: 'ab-id', type: 'A', name: 'a.b.drunkcoding.net', content: '192.0.2.1' },
+        { id: 'a-id', type: 'A', name: 'a.drunkcoding.net', content: '192.0.2.2' },
+      ],
+      name: 'a',
+      put: '/zones/zone-0001/dns_records/a-id',
+    },
+    {
+      title: 'D13: a full name in mixed case with a trailing "." matches app.<zone>',
+      seed: [{ id: 'app-id', type: 'A', name: 'app.drunkcoding.net', content: '192.0.2.1' }],
+      name: 'App.DrunkCoding.NET.',
+      put: '/zones/zone-0001/dns_records/app-id',
+    },
+    {
+      title: 'D14: the two-label relative name "a.b" matches a.b.<zone>',
+      seed: [{ id: 'ab-id', type: 'A', name: 'a.b.drunkcoding.net', content: '192.0.2.1' }],
+      name: 'a.b',
+      put: '/zones/zone-0001/dns_records/ab-id',
+    },
+  ])('$title', async ({ seed, name, put }) => {
+    seedDnsRecords(ZONE_ID, seed);
 
-    const d = await deployRecords([{ type: 'A', name: 'a', content: '203.0.113.10' }]);
+    const d = await deployRecords([{ type: 'A', name, content: '203.0.113.10' }]);
 
     ok(d);
-    expect(puts(d)).toEqual([['/zones/zone-0001/dns_records/a-id', '203.0.113.10']]);
-    expect(callsOf(d, 'POST')).toEqual([]);
-  });
-
-  it('D13: a full name in mixed case with a trailing "." matches app.<zone>', async () => {
-    seedDnsRecords(ZONE_ID, [{ id: 'app-id', type: 'A', name: 'app.drunkcoding.net', content: '192.0.2.1' }]);
-
-    const d = await deployRecords([{ type: 'A', name: 'App.DrunkCoding.NET.', content: '203.0.113.10' }]);
-
-    ok(d);
-    expect(puts(d)).toEqual([['/zones/zone-0001/dns_records/app-id', '203.0.113.10']]);
-    expect(callsOf(d, 'POST')).toEqual([]);
-  });
-
-  it('D14: the two-label relative name "a.b" matches a.b.<zone>', async () => {
-    seedDnsRecords(ZONE_ID, [{ id: 'ab-id', type: 'A', name: 'a.b.drunkcoding.net', content: '192.0.2.1' }]);
-
-    const d = await deployRecords([{ type: 'A', name: 'a.b', content: '203.0.113.10' }]);
-
-    ok(d);
-    expect(puts(d)).toEqual([['/zones/zone-0001/dns_records/ab-id', '203.0.113.10']]);
+    expect(puts(d)).toEqual([[put, '203.0.113.10']]);
     expect(callsOf(d, 'POST')).toEqual([]);
   });
 
