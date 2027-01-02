@@ -231,7 +231,7 @@ export class CompositeComponent extends BaseComponent<CompositeArgs> {
 - [ ] Add JSDoc comments to public class and methods
 - [ ] Document all interface properties
 - [ ] Add usage example in JSDoc
-- [ ] Update DOCUMENTATION.md if comprehensive docs exist
+- [ ] Add a page at `docs/<src folder>/<File>.md` from `docs/templates/component.md`, and its line in `docs/index.md`
 - [ ] Export component from appropriate index.ts
 
 ## Input Arguments Design

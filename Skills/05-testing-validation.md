@@ -450,7 +450,7 @@ const resource2 = new Resource2('res2', {
 - [ ] JSDoc comments on public methods
 - [ ] Interface properties documented
 - [ ] Usage example provided
-- [ ] Updated DOCUMENTATION.md (if applicable)
+- [ ] Component page in `docs/` updated (if applicable)
 - [ ] README.md updated (if needed)
 
 ## Debugging Techniques

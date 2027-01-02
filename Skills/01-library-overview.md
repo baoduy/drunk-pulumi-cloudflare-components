@@ -118,7 +118,6 @@ import * as types from '../types';
 - `pnpm run build` - Full build with tsconfig update and package copy
 - `pnpm run fastBuild` - TypeScript compilation only
 - `npx tsc --noEmit` - Type checking without output
-- `pnpm run docs` - Generate documentation
 
 ### Testing
 - Place tests in `__tests__/` directory (currently not implemented)
