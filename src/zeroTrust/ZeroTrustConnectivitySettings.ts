@@ -16,13 +16,22 @@ class ZeroTrustConnectivitySettingsProvider extends BaseProvider<ZeroTrustConnec
     }
 
     public async create(inputs: ZeroTrustConnectivitySettingsInputs): Promise<pulumi.dynamic.CreateResult> {
+        await this.write(inputs);
+        return {id: this.name, outs: inputs};
+    }
+
+    public async update(id: string, olds: ZeroTrustConnectivitySettingsOutputs, news: ZeroTrustConnectivitySettingsInputs): Promise<pulumi.dynamic.UpdateResult> {
+        await this.write(news);
+        return {outs: news};
+    }
+
+    private async write(inputs: ZeroTrustConnectivitySettingsInputs): Promise<void> {
         const cf = await commonHelpers.getCloudflareClient();
         await cf.zeroTrust.connectivitySettings.edit({
             account_id: inputs.accountId,
             icmp_proxy_enabled: inputs.icmpProxyEnabled,
             offramp_warp_enabled: inputs.offrampWarpEnabled
         });
-        return {id: this.name, outs: inputs};
     }
 }
 
