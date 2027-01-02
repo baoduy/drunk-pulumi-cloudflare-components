@@ -75,13 +75,28 @@ export interface ApiCall {
   body?: any;
 }
 
+/** A call to the Cloudflare SDK client: `path` as written in the code, e.g. `zeroTrust.gateway.rules.list`. */
+export interface SdkCall {
+  path: string;
+  args: any[];
+}
+
+/** A Zero Trust Gateway rule as the fake Cloudflare account stores it. */
+export interface FakeGatewayRule {
+  id: string;
+  name: string;
+  filters?: string[];
+  [field: string]: unknown;
+}
+
+type DynamicProvider = pulumi.dynamic.ResourceProvider;
+
 interface EngineState {
   id: string;
   inputs: Record<string, any>;
   outputs: Record<string, any>;
+  provider?: DynamicProvider;
 }
-
-type DynamicProvider = pulumi.dynamic.ResourceProvider;
 
 // ---- fake engine state (reset per test) --------------------------------------------------
 let engineState = new Map<string, EngineState>();
@@ -91,6 +106,11 @@ let captured: pulumi.Resource[] = [];
 let catalogue: PermissionGroup[] = [...PERMISSION_CATALOGUE];
 let permissionGroupsFailure: string | undefined;
 let apiCalls: ApiCall[] = [];
+let apiFailures: Array<{ method: string; url: RegExp; message: string }> = [];
+let sdkCalls: SdkCall[] = [];
+let sdkFailures: Array<{ path: string; status: number; id?: string }> = [];
+let gatewayRules: FakeGatewayRule[] = [];
+let certificateStatus: Record<string, string> = {};
 let logLines: string[] = [];
 let sequence = 0;
 let tokensCreated = 0;
@@ -129,12 +149,14 @@ async function applyDynamic(prev: EngineState | undefined, provider: DynamicProv
   }
   const diff = provider.diff ? await provider.diff(prev.id, prev.outputs, news) : { changes: changed(prev.inputs, news) };
   if (!diff.changes) return { id: prev.id, outputs: prev.outputs };
-  if (diff.replaces?.length || !provider.update) {
+  if (diff.replaces?.length) {
     const r = await provider.create(news);
     return { id: r.id, outputs: r.outs ?? {} };
   }
-  const r = await provider.update(prev.id, prev.outputs, news);
-  return { id: prev.id, outputs: r.outs ?? {} };
+  // As the Pulumi SDK does (cmd/dynamic-provider `update`): with no `update`, the new inputs are saved as the
+  // outputs and the provider is not called.
+  const r = provider.update ? await provider.update(prev.id, prev.outputs, news) : undefined;
+  return { id: prev.id, outputs: r?.outs ?? news };
 }
 
 function applyCustom(prev: EngineState | undefined, key: string, type: string, inputs: Record<string, any>) {
@@ -142,12 +164,9 @@ function applyCustom(prev: EngineState | undefined, key: string, type: string, i
   const replace = !prev || replaceOn.some((p) => changed(prev.inputs[p], inputs[p]));
   if (!replace) return { id: prev!.id, outputs: { ...prev!.outputs, ...inputs } };
   sequence++;
-  const generated =
-    type === ACCOUNT_TOKEN_TYPE
-      ? { value: tokenValue(++tokensCreated) }
-      : type.startsWith('random:')
-        ? { result: `random-value-${sequence}` }
-        : {};
+  let generated: Record<string, string> = {};
+  if (type === ACCOUNT_TOKEN_TYPE) generated = { value: tokenValue(++tokensCreated) };
+  else if (type.startsWith('random:')) generated = { result: `random-value-${sequence}` };
   return { id: `id-${sequence}`, outputs: { ...inputs, ...generated } };
 }
 
@@ -165,7 +184,12 @@ pulumi.runtime.setMocks(
         provider && isOwnProvider(provider)
           ? await applyDynamic(prev, provider, inputs)
           : applyCustom(prev, key, args.type, inputs);
-      engineState.set(key, { id: result.id, inputs, outputs: result.outputs });
+      engineState.set(key, {
+        id: result.id,
+        inputs,
+        outputs: result.outputs,
+        provider: provider && isOwnProvider(provider) ? provider : undefined,
+      });
       registered.push({ type: args.type, name: args.name, id: result.id, inputs, outputs: result.outputs });
       return { id: result.id, state: result.outputs };
     },
@@ -185,10 +209,75 @@ pulumi.runtime.setMocks(
 // ---- fake Cloudflare REST API (global fetch) ---------------------------------------------
 export const TUNNEL_TOKEN = 'cf-tunnel-token-value';
 
-const apiResult = (call: ApiCall): unknown => {
-  if (/\/cfd_tunnel\/[^/]+\/token$/.test(call.url)) return TUNNEL_TOKEN;
-  if (call.method === 'GET') return [];
-  return { id: `api-${apiCalls.length}`, ...(call.body ?? {}) };
+/** A DNS record as the fake Cloudflare zone stores it: `name` is the full name, as Cloudflare returns it. */
+export interface FakeDnsRecord {
+  id: string;
+  type: string;
+  name: string;
+  content: string;
+  [field: string]: unknown;
+}
+
+let zoneNames: Record<string, string> = { [ZONE_ID]: ZONE_NAME };
+let dnsStore = new Map<string, FakeDnsRecord[]>();
+
+/** Cloudflare stores a relative name (`api`, `@`) as the full name in the zone. */
+const fullName = (name: string, zone: string) => {
+  const n = name.toLowerCase().replace(/\.$/, '');
+  if (n === '@' || n === zone) return zone;
+  return n.endsWith(`.${zone}`) ? n : `${n}.${zone}`;
+};
+
+type ApiAnswer = { status: number; result?: unknown; error?: string };
+
+/** The zone (`GET /zones/<id>`) and its DNS records (`/zones/<id>/dns_records[/<record id>]`). */
+const dnsAnswer = (call: ApiCall): ApiAnswer | undefined => {
+  const url = new URL(call.url);
+  const m = /\/zones\/([^/]+)(\/dns_records(?:\/([^/]+))?)?$/.exec(url.pathname);
+  if (!m) return undefined;
+  const [, zoneId, dns, recordId] = m;
+  const zone = zoneNames[zoneId];
+  if (!zone) return { status: 404, error: `zone ${zoneId} not found` };
+  if (!dns) return call.method === 'GET' ? { status: 200, result: { id: zoneId, name: zone } } : undefined;
+
+  const records = dnsStore.get(zoneId) ?? [];
+  dnsStore.set(zoneId, records);
+  const index = records.findIndex((r) => r.id === recordId);
+  switch (call.method) {
+    case 'GET': {
+      const perPage = Number(url.searchParams.get('per_page') ?? 100);
+      const page = Number(url.searchParams.get('page') ?? 1);
+      return { status: 200, result: records.slice((page - 1) * perPage, page * perPage) };
+    }
+    case 'POST': {
+      const record = { ...call.body, id: `api-${apiCalls.length}`, name: fullName(call.body.name, zone) };
+      const same = (r: FakeDnsRecord) => r.type === record.type && r.name === record.name && r.content === record.content;
+      if (records.some(same)) return { status: 400, error: 'An identical record already exists.' };
+      records.push(record);
+      return { status: 200, result: record };
+    }
+    case 'PUT': {
+      if (index < 0) return { status: 404, error: `record ${recordId} not found` };
+      records[index] = { ...call.body, id: recordId, name: fullName(call.body.name, zone) };
+      return { status: 200, result: records[index] };
+    }
+    case 'DELETE': {
+      if (index < 0) return { status: 404, error: `record ${recordId} not found` };
+      records.splice(index, 1);
+      return { status: 200, result: { id: recordId } };
+    }
+  }
+  return undefined;
+};
+
+const apiAnswer = (call: ApiCall): ApiAnswer => {
+  const failure = apiFailures.find((f) => f.method === call.method && f.url.test(call.url));
+  if (failure) return { status: 400, error: failure.message };
+  const dns = dnsAnswer(call);
+  if (dns) return dns;
+  if (/\/cfd_tunnel\/[^/]+\/token$/.test(call.url)) return { status: 200, result: TUNNEL_TOKEN };
+  if (call.method === 'GET') return { status: 200, result: [] };
+  return { status: 200, result: { id: `api-${apiCalls.length}`, ...(call.body ?? {}) } };
 };
 
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
@@ -198,21 +287,77 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     body: init?.body ? JSON.parse(String(init.body)) : undefined,
   };
   apiCalls.push(call);
-  const payload = JSON.stringify({ success: true, errors: [], messages: [], result: apiResult(call) });
-  return new Response(payload, { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const { status, result, error } = apiAnswer(call);
+  const payload = error
+    ? JSON.stringify({ success: false, errors: [{ code: 1000, message: error }], messages: [], result: null })
+    : JSON.stringify({ success: true, errors: [], messages: [], result });
+  return new Response(payload, { status, headers: { 'Content-Type': 'application/json' } });
 }) as typeof fetch;
 
-// ---- fake Cloudflare SDK client: every call answers with a plain object --------------------
-const fakeSdk = (): any =>
+// ---- fake Cloudflare SDK client: records every call; Gateway rules and certificates are stored ----
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { APIError } = require('cloudflare') as typeof import('cloudflare');
+const sdkError = (status: number, message: string) => APIError.generate(status, { message }, undefined, new Headers());
+
+const ruleAt = (id: string) => {
+  const index = gatewayRules.findIndex((r) => r.id === id);
+  if (index < 0) throw sdkError(404, `rule ${id} not found`);
+  return index;
+};
+const withoutAccount = ({ account_id: _, ...rest }: Record<string, any>) => rest;
+
+/** The stored answers; any other call answers with a plain object. */
+const sdkAnswers: Record<string, (...args: any[]) => unknown> = {
+  'zeroTrust.gateway.rules.list': () => ({ result: gatewayRules.map((r) => ({ ...r })) }),
+  'zeroTrust.gateway.rules.create': (body) => {
+    const rule = { ...withoutAccount(body), id: `rule-${++sequence}` } as FakeGatewayRule;
+    gatewayRules.push(rule);
+    return { ...rule };
+  },
+  'zeroTrust.gateway.rules.update': (id, body) => {
+    gatewayRules[ruleAt(id)] = { ...withoutAccount(body), id } as FakeGatewayRule;
+    return { ...gatewayRules[ruleAt(id)] };
+  },
+  'zeroTrust.gateway.rules.delete': (id) => ({ id: gatewayRules.splice(ruleAt(id), 1)[0].id }),
+  'zeroTrust.gateway.certificates.get': (id) => ({ id, binding_status: certificateStatus[id] ?? 'available' }),
+  'zeroTrust.gateway.certificates.activate': (id) => {
+    if (!(id in certificateStatus)) return { id, binding_status: 'available' };
+    certificateStatus[id] = 'pending_deployment';
+    return { id, binding_status: certificateStatus[id] };
+  },
+};
+
+const fakeSdk = (path: string[] = []): any =>
   new Proxy(function () {}, {
-    get: (_t, prop) => (prop === 'then' ? undefined : fakeSdk()),
-    apply: () => Promise.resolve({ id: `sdk-${++sequence}`, binding_status: 'available' }),
+    get: (_t, prop) => (prop === 'then' ? undefined : fakeSdk([...path, String(prop)])),
+    apply: async (_t, _this, args: any[]) => {
+      const call = { path: path.join('.'), args };
+      sdkCalls.push(call);
+      const failure = sdkFailures.find((f) => f.path === call.path && (f.id === undefined || f.id === args[0]));
+      if (failure) throw sdkError(failure.status, `${call.path} failed`);
+      return sdkAnswers[call.path]?.(...args) ?? { id: `sdk-${++sequence}`, binding_status: 'available' };
+    },
   });
+const fakeClient = async () => fakeSdk();
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  require('../base/helpers').getCloudflareClient = async () => fakeSdk();
+  require('../base/helpers').getCloudflareClient = fakeClient;
 } catch {
-  // shortcut: tsx (the child-process runner) exports read-only bindings; its token-only deployment uses no SDK.
+  // tsx (the child-process runner) exports read-only bindings: handled below.
+}
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+if (require('../base/helpers').getCloudflareClient !== fakeClient) {
+  // The binding did not take (tsx): `import('cloudflare')` in src/base loads the fake instead.
+  const FAKE = 'drunk.test.fakeCloudflare';
+  (globalThis as any)[Symbol.for(FAKE)] = fakeSdk;
+  const fakeModule = `data:text/javascript,export default function () { return globalThis[Symbol.for('${FAKE}')](); }`;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  (require('node:module') as typeof import('node:module')).registerHooks({
+    resolve: (specifier, context, next) =>
+      specifier === 'cloudflare' && /\/src\/base\//.test(context.parentURL ?? '')
+        ? { url: fakeModule, shortCircuit: true }
+        : next(specifier, context),
+  });
 }
 
 // ---- log capture: pulumi.log and console ------------------------------------------------
@@ -243,9 +388,61 @@ export function resetCloud(): void {
   catalogue = [...PERMISSION_CATALOGUE];
   permissionGroupsFailure = undefined;
   apiCalls = [];
+  apiFailures = [];
   logLines = [];
   sequence = 0;
   tokensCreated = 0;
+  zoneNames = { [ZONE_ID]: ZONE_NAME };
+  dnsStore = new Map();
+  sdkCalls = [];
+  sdkFailures = [];
+  gatewayRules = [];
+  certificateStatus = {};
+}
+
+/** Gateway rules that already exist in the account, in the order Cloudflare lists them. */
+export function seedGatewayRules(rules: FakeGatewayRule[]): void {
+  gatewayRules.push(...rules.map((r) => ({ ...r })));
+}
+
+/** The Gateway rules the account holds now. */
+export const gatewayRulesIn = (): FakeGatewayRule[] => gatewayRules.map((r) => ({ ...r }));
+
+/** The certificate `id` exists with this `binding_status`; activating it moves it to `pending_deployment`. */
+export function seedCertificate(id: string, bindingStatus: string): void {
+  certificateStatus[id] = bindingStatus;
+}
+
+/** Every SDK call to `path` (for the object `id` only, when given) fails with an `APIError` of this HTTP status. */
+export function failSdk(path: string, status: number, id?: string): void {
+  sdkFailures.push({ path, status, id });
+}
+
+/** Stops every failure injected with `failApi` and `failSdk`. */
+export function clearFailures(): void {
+  apiFailures = [];
+  sdkFailures = [];
+}
+
+/** REST calls made since the last `deploy`/`destroy` started (for a helper called outside a deployment). */
+export const apiCallsSoFar = (): ApiCall[] => [...apiCalls];
+
+/** The fake account also holds the zone `id` named `name`. */
+export function addZone(id: string, name: string): void {
+  zoneNames[id] = name;
+}
+
+/** DNS records that already exist in a zone, in the order Cloudflare lists them. */
+export function seedDnsRecords(zoneId: string, records: FakeDnsRecord[]): void {
+  dnsStore.set(zoneId, [...(dnsStore.get(zoneId) ?? []), ...records]);
+}
+
+/** The DNS records a zone holds now. */
+export const dnsRecordsIn = (zoneId: string): FakeDnsRecord[] => [...(dnsStore.get(zoneId) ?? [])];
+
+/** Every REST call with this method whose URL matches `url` fails with `message`. */
+export function failApi(method: string, url: RegExp, message: string): void {
+  apiFailures.push({ method, url, message });
 }
 
 /** Cloudflare stops offering a permission group (at every scope, or one). */
@@ -265,6 +462,8 @@ export interface Deployment<T> {
   resources: RegisteredResource[];
   /** Calls made to the Cloudflare REST API in this deployment. */
   apiCalls: ApiCall[];
+  /** Calls made to the Cloudflare SDK client in this deployment. */
+  sdkCalls: SdkCall[];
   /** Every log line written in this deployment. */
   logs: string[];
   /** Registration errors: what a real `pulumi up` would report as a failed deployment. */
@@ -279,6 +478,7 @@ export async function deploy<T>(build: (opts: pulumi.ComponentResourceOptions) =
   registered = [];
   captured = [];
   apiCalls = [];
+  sdkCalls = [];
   logLines = [];
   const opts: pulumi.ComponentResourceOptions = {
     transformations: [
@@ -290,7 +490,7 @@ export async function deploy<T>(build: (opts: pulumi.ComponentResourceOptions) =
     ],
   };
 
-  const deployment: Deployment<T> = { resources: [], apiCalls: [], logs: [], failures: [] };
+  const deployment: Deployment<T> = { resources: [], apiCalls: [], sdkCalls: [], logs: [], failures: [] };
   try {
     deployment.result = build(opts);
   } catch (e) {
@@ -310,9 +510,20 @@ export async function deploy<T>(build: (opts: pulumi.ComponentResourceOptions) =
 
   deployment.resources = [...registered];
   deployment.apiCalls = [...apiCalls];
+  deployment.sdkCalls = [...sdkCalls];
   deployment.logs = [...logLines];
   deployment.failures = [...new Set(deployment.failures)];
   return deployment;
+}
+
+/** Runs one `pulumi destroy`: this package's own providers delete what they manage. */
+export async function destroy(): Promise<{ apiCalls: ApiCall[]; sdkCalls: SdkCall[]; errors: unknown[] }> {
+  apiCalls = [];
+  sdkCalls = [];
+  const errors: unknown[] = [];
+  for (const s of engineState.values()) await s.provider?.delete?.(s.id, s.outputs).catch((e) => errors.push(e));
+  engineState = new Map();
+  return { apiCalls: [...apiCalls], sdkCalls: [...sdkCalls], errors };
 }
 
 /** Resolves every Output nested in a value (e.g. a component's `getOutputs()`). */
@@ -334,8 +545,6 @@ export const vaultSecretsOf = (d: Deployment<unknown>) =>
     .map((r) => ({ vaultName: r.inputs.vaultName, name: r.inputs.name, value: r.inputs.value }));
 
 export const permissionName = (id: string) => PERMISSION_CATALOGUE.find((g) => g.id === id)?.name;
-
-const zoneNames: Record<string, string> = { [ZONE_ID]: ZONE_NAME };
 
 /** DNS records the fake Cloudflare API was asked to create, with the name of their zone. */
 export const dnsRecordsCreated = (d: Deployment<unknown>) =>

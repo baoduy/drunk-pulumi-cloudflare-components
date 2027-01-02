@@ -16,9 +16,6 @@ pnpm run fastBuild
 # Type check only (fastest)
 npx tsc --noEmit
 
-# Generate documentation
-pnpm run docs
-
 # Update dependencies
 pnpm run update
 ```
@@ -629,13 +626,8 @@ import {domain, zeroTrust} from '@drunk-pulumi/cloudflare-components';
 
 ## Documentation Generation
 
-### Generate Docs
-```bash
-pnpm run docs
-# Runs: ts-node ./.tasks/generate-docs.ts
-```
-
-**Output:** Updates `DOCUMENTATION.md` with comprehensive JSDoc documentation.
+### Component pages
+Documentation is hand-written in `docs/` and published on GitHub Pages. Every new component ships a page at `docs/<src folder>/<File>.md` made from `docs/templates/component.md`, plus its line in `docs/index.md`.
 
 ### JSDoc Standards
 ```typescript

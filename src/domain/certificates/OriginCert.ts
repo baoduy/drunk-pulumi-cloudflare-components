@@ -1,7 +1,7 @@
 import * as pulumi from '@pulumi/pulumi';
 import {BaseOptions, BaseProvider, BaseResource} from '../../base';
 import {CfDomainClient, OriginCertType} from '../CloudflareClient';
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 
 export interface OriginCertInputs {
     domain: string;
@@ -11,7 +11,7 @@ export interface OriginCertOutputs extends OriginCertType {
 }
 
 class OriginCertProvider extends BaseProvider<OriginCertInputs, OriginCertOutputs> {
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 

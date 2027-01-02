@@ -2,13 +2,7 @@ import { ipVersion, normalizeIp, parseIp, stringifyIp } from './ip-bigint';
 
 const bits = { 4: 32, 6: 128 };
 
-type IPv4Address = string;
-type IPv6Address = string;
-type IPv4CIDR = string;
-type IPv6CIDR = string;
-type CIDR = string;
-type Network = IPv4Address | IPv4CIDR | IPv6Address | IPv6CIDR;
-type Networks = Network | Network[];
+type Networks = string | string[];
 type IpVersion = 4 | 6 | 0;
 type ValidIpVersion = 4 | 6;
 
@@ -36,25 +30,23 @@ function uniq<T extends any[]>(arr: T): T {
     return Array.from(new Set(arr)) as T;
 }
 
-function cidrVersion(cidr: Network): IpVersion {
+function cidrVersion(cidr: string): IpVersion {
     return cidr.includes('/') ? ipVersion(cidr) : 0;
 }
 
 // TODO: pass parsed objects in here
-function compare(a: Network, b: Network): number {
+function compare(a: string, b: string): number {
     const { number: aNum, version: aVersion } = parseIp(a.replace(/\/.+/, ''));
     const { number: bNum, version: bVersion } = parseIp(b.replace(/\/.+/, ''));
-    if (aVersion === bVersion) {
-        return aNum - bNum > 0n ? 1 : aNum - bNum < 0n ? -1 : 0;
-    } else {
-        return aVersion > bVersion ? 1 : 0;
-    }
+    if (aVersion !== bVersion) return aVersion > bVersion ? 1 : 0;
+    if (aNum - bNum > 0n) return 1;
+    return aNum - bNum < 0n ? -1 : 0;
 }
 
 function doNormalize(
-    cidr: Network,
+    cidr: string,
     { compress = true, hexify = false }: NormalizeOpts = {}
-): Network {
+): string {
     const { start, end, prefix, version, prefixPresent } = parseCidr(cidr);
     if (start !== end || prefixPresent) {
         // cidr
@@ -71,7 +63,7 @@ function doNormalize(
 }
 
 /** Returns a string or array (depending on input) with a normalized representation. Will not include a prefix on single IPs. Will set network address to the start of the network. */
-export function normalizeCidr<T extends Network | Network[]>(
+export function normalizeCidr<T extends string | string[]>(
     cidr: T,
     opts?: NormalizeOpts
 ): T {
@@ -85,7 +77,7 @@ export function normalizeCidr<T extends Network | Network[]>(
 }
 
 /** Returns a `parsed` Object which is used internally by this module. It can be used to test whether the passed network is IPv4 or IPv6 or to work with the BigInts directly. */
-export function parseCidr(str: Network): ParsedCidr {
+export function parseCidr(str: string): ParsedCidr {
     const cidrVer = cidrVersion(str);
     const parsed = Object.create(null);
 
@@ -151,7 +143,7 @@ function netContains(a: ParsedCidr, b: ParsedCidr): boolean {
 }
 
 // exclude b from a and return remainder cidrs
-function excludeNets(a: ParsedCidr, b: ParsedCidr, v: IpVersion): CIDR[] {
+function excludeNets(a: ParsedCidr, b: ParsedCidr, v: IpVersion): string[] {
     const parts: Part[] = [];
 
     // compareTo returns negative if left is less than right
@@ -230,35 +222,10 @@ function subparts(part: Part): Part[] {
     }
 
     const size = diff(part.end, part.start);
-    let biggest = biggestPowerOfTwo(size);
-
-    let start: bigint;
-    let end: bigint;
-    if (size === biggest && part.start + size === part.end) {
+    if (size === biggestPowerOfTwo(size) && part.start + size === part.end) {
         return [part];
-    } else if (part.start % biggest === 0n) {
-        // start is matching on the size-defined boundary - ex: 0-12, use 0-8
-        start = part.start;
-        end = start + biggest - 1n;
-    } else {
-        start = (part.end / biggest) * biggest;
-
-        // start is not matching on the size-defined boundary - 4-16, use 8-16
-        if (start + biggest - 1n > part.end) {
-            // divide will floor to nearest integer
-            start = (part.end / biggest - 1n) * biggest;
-
-            while (start < part.start) {
-                biggest /= 2n;
-                start = (part.end / biggest - 1n) * biggest;
-            }
-
-            end = start + biggest - 1n;
-        } else {
-            start = (part.end / biggest) * biggest;
-            end = start + biggest - 1n;
-        }
     }
+    const { start, end } = largestAlignedBlock(part, size);
 
     let parts = [{ start, end }];
 
@@ -275,11 +242,36 @@ function subparts(part: Part): Part[] {
     return parts;
 }
 
+// the largest power-of-two block inside `part` that starts on its own size boundary
+function largestAlignedBlock(part: Part, size: bigint): Part {
+    let biggest = biggestPowerOfTwo(size);
+
+    if (part.start % biggest === 0n) {
+        // start is matching on the size-defined boundary - ex: 0-12, use 0-8
+        return { start: part.start, end: part.start + biggest - 1n };
+    }
+
+    let start = (part.end / biggest) * biggest;
+
+    // start is not matching on the size-defined boundary - 4-16, use 8-16
+    if (start + biggest - 1n > part.end) {
+        // divide will floor to nearest integer
+        start = (part.end / biggest - 1n) * biggest;
+
+        while (start < part.start) {
+            biggest /= 2n;
+            start = (part.end / biggest - 1n) * biggest;
+        }
+    }
+
+    return { start, end: start + biggest - 1n };
+}
+
 function diff(a: bigint, b: bigint): bigint {
     return a + 1n - b;
 }
 
-function formatPart(part: Part, version: IpVersion): CIDR {
+function formatPart(part: Part, version: IpVersion): string {
     const ip = normalizeCidr(
         stringifyIp({ number: BigInt(part.start.toString()), version })
     );
@@ -328,41 +320,29 @@ function doMerge(maps: NetMapObj): Part[] {
         if (marker.end) end = BigInt(number);
         if (start === null) continue;
 
-        if (marker.start) depth += marker.start;
-        if (marker.end) depth -= marker.end;
+        depth += marker.start - marker.end;
 
-        const next = numbers[index + 1];
-        if (
-            marker.end &&
-            depth === 0 &&
-            next &&
-            BigInt(next) - BigInt(number) > 1
-        ) {
-            // when there is a end and the next part is more than one number away, we cut a part
-            // @ts-expect-error
-            for (const sub of subparts({ start, end })) {
-                merged.push(sub);
-            }
+        const isLast = index === numbers.length - 1;
+        // when there is a end and the next part is more than one number away, we cut a part
+        const gap = marker.end > 0 && depth === 0 && !isLast && BigInt(numbers[index + 1]) - BigInt(number) > 1;
+        // the final part is always cut
+        if (gap || isLast) {
+            // @ts-expect-error - end is set once start is
+            merged.push(...subparts({ start, end }));
             start = null;
             end = null;
-        } else if (index === numbers.length - 1) {
-            // cut the final part
-            // @ts-expect-error
-            for (const sub of subparts({ start, end })) {
-                merged.push(sub);
-            }
         }
     }
     return merged;
 }
 
 type CidrsByVersion = {
-    4: [...cidr: CIDR[]];
-    6: [...cidr: CIDR[]];
+    4: [...cidr: string[]];
+    6: [...cidr: string[]];
 };
 
 /** Returns an array of merged networks */
-export function mergeCidr(nets: Networks): Network[] {
+export function mergeCidr(nets: Networks): string[] {
     // sort to workaround https://github.com/silverwind/cidr-tools/issues/17
     const arr: ParsedCidr[] = uniq(
         (Array.isArray(nets) ? nets : [nets]).sort(compare).map(parseCidr)
@@ -377,27 +357,26 @@ export function mergeCidr(nets: Networks): Network[] {
     return [...merged[4].sort(compare), ...merged[6].sort(compare)];
 }
 
+function groupByVersion(nets: string[]): CidrsByVersion {
+    const grouped: CidrsByVersion = { 4: [], 6: [] };
+    for (const net of nets) {
+        const version = cidrVersion(net);
+        if (version) grouped[version].push(net);
+    }
+    return grouped;
+}
+
 /** Returns an array of merged remaining networks of the subtraction of `excludeNetworks` from `baseNetworks`. */
-export function excludeCidr(base: Networks, excl: Networks): Network[] {
-    const basenets: Network[] = mergeCidr(
+export function excludeCidr(base: Networks, excl: Networks): string[] {
+    const basenets: string[] = mergeCidr(
         uniq(Array.isArray(base) ? base : [base])
     );
-    const exclnets: Network[] = mergeCidr(
+    const exclnets: string[] = mergeCidr(
         uniq(Array.isArray(excl) ? excl : [excl])
     );
 
-    const bases: CidrsByVersion = { 4: [], 6: [] };
-    const excls: CidrsByVersion = { 4: [], 6: [] };
-
-    for (const basenet of basenets) {
-        const version = cidrVersion(basenet);
-        if (version) bases[version].push(basenet);
-    }
-
-    for (const exclnet of exclnets) {
-        const version = cidrVersion(exclnet);
-        if (version) excls[version].push(exclnet);
-    }
+    const bases = groupByVersion(basenets);
+    const excls = groupByVersion(exclnets);
 
     for (const v of [4, 6] as ValidIpVersion[]) {
         for (const exclcidr of excls[v]) {
@@ -417,8 +396,8 @@ export function excludeCidr(base: Networks, excl: Networks): Network[] {
 }
 
 /* Returns a generator for individual IPs contained in the networks. */
-export function* expandCidr(nets: Networks): Generator<Network> {
-    const arr: Network[] = uniq(Array.isArray(nets) ? nets : [nets]);
+export function* expandCidr(nets: Networks): Generator<string> {
+    const arr: string[] = uniq(Array.isArray(nets) ? nets : [nets]);
 
     for (const net of mergeCidr(arr)) {
         const { start, end, version } = parseCidr(net);
@@ -430,8 +409,8 @@ export function* expandCidr(nets: Networks): Generator<Network> {
 
 /** Returns a boolean that indicates if `networksA` overlap (intersect) with `networksB`. */
 export function overlapCidr(a: Networks, b: Networks): boolean {
-    const aNets: Network[] = uniq(Array.isArray(a) ? a : [a]);
-    const bNets: Network[] = uniq(Array.isArray(b) ? b : [b]);
+    const aNets: string[] = uniq(Array.isArray(a) ? a : [a]);
+    const bNets: string[] = uniq(Array.isArray(b) ? b : [b]);
 
     for (const a of aNets) {
         const aParsed = parseCidr(a);
@@ -454,8 +433,8 @@ export function overlapCidr(a: Networks, b: Networks): boolean {
 
 /** Returns a boolean that indicates whether `networksA` fully contain all `networksB`. */
 export function containsCidr(a: Networks, b: Networks): boolean {
-    const aNets: Network[] = uniq(Array.isArray(a) ? a : [a]);
-    const bNets: Network[] = uniq(Array.isArray(b) ? b : [b]);
+    const aNets: string[] = uniq(Array.isArray(a) ? a : [a]);
+    const bNets: string[] = uniq(Array.isArray(b) ? b : [b]);
 
     const numExpected = bNets.length;
     let numFound = 0;

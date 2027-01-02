@@ -29,11 +29,21 @@ export interface ZeroTrustDeviceSettingsOutputs extends ZeroTrustDeviceSettingsI
 }
 
 class ZeroTrustDeviceSettingsProvider extends BaseProvider<ZeroTrustDeviceSettingsInputs, ZeroTrustDeviceSettingsOutputs> {
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 
     public async create(inputs: ZeroTrustDeviceSettingsInputs): Promise<pulumi.dynamic.CreateResult> {
+        await this.write(inputs);
+        return {id: this.name, outs: inputs};
+    }
+
+    public async update(id: string, olds: ZeroTrustDeviceSettingsOutputs, news: ZeroTrustDeviceSettingsInputs): Promise<pulumi.dynamic.UpdateResult> {
+        await this.write(news);
+        return {outs: news};
+    }
+
+    private async write(inputs: ZeroTrustDeviceSettingsInputs): Promise<void> {
         const cf = await commonHelpers.getCloudflareClient();
         await cf.zeroTrust.devices.settings.update({
             account_id: inputs.accountId,
@@ -43,7 +53,6 @@ class ZeroTrustDeviceSettingsProvider extends BaseProvider<ZeroTrustDeviceSettin
             root_certificate_installation_enabled: inputs.rootCertificateInstallationEnabled,
             use_zt_virtual_ip: inputs.useZtVirtualIp,
         });
-        return {id: this.name, outs: inputs};
     }
 }
 

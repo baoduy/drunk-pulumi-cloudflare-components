@@ -12,7 +12,7 @@ export interface ZeroTrustGatewayCertificateActivationOutputs extends ZeroTrustG
 
 class ZeroTrustGatewayCertificateActivationProvider extends BaseProvider<ZeroTrustGatewayCertificateActivationInputs, ZeroTrustGatewayCertificateActivationOutputs> {
 
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 
@@ -21,24 +21,33 @@ class ZeroTrustGatewayCertificateActivationProvider extends BaseProvider<ZeroTru
     }
 
     public async create(inputs: ZeroTrustGatewayCertificateActivationInputs): Promise<pulumi.dynamic.CreateResult> {
+        return {id: this.name, outs: await this.activate(inputs)};
+    }
+
+    public async update(id: string, olds: ZeroTrustGatewayCertificateActivationOutputs, news: ZeroTrustGatewayCertificateActivationInputs): Promise<pulumi.dynamic.UpdateResult> {
+        return {outs: await this.activate(news)};
+    }
+
+    /** Activates the certificate unless it is already available; returns the outputs with its binding status. */
+    private async activate(inputs: ZeroTrustGatewayCertificateActivationInputs) {
         const cf = await commonHelpers.getCloudflareClient();
         const current = await cf.zeroTrust.gateway.certificates.get(inputs.certificateId, {account_id: inputs.accountId,});
 
         if (current.binding_status == "available")
-            return {id: `${this.name}-${inputs.certificateId}`, outs: {...inputs, status: current.binding_status}};
+            return {...inputs, status: current.binding_status};
 
         // cloudflare 7.5 dropped the empty `body` param from CertificateActivateParams
         const rs = await cf.zeroTrust.gateway.certificates.activate(inputs.certificateId, {
             account_id: inputs.accountId
         });
-        return {id: this.name, outs: {...inputs, status: rs.binding_status}};
+        return {...inputs, status: rs.binding_status};
     }
 }
 
 export class ZeroTrustGatewayCertificateActivationResource extends BaseResource<ZeroTrustGatewayCertificateActivationInputs, ZeroTrustGatewayCertificateActivationOutputs> {
     declare readonly name: string;
     declare readonly certificateId: pulumi.Output<string>;
-    declare readonly status: pulumi.Output<Pick<ZeroTrustGatewayCertificateActivationOutputs, 'status'>>;
+    declare readonly status: pulumi.Output<ZeroTrustGatewayCertificateActivationOutputs['status']>;
 
     constructor(name: string, props: BaseOptions<ZeroTrustGatewayCertificateActivationInputs>, opts?: pulumi.CustomResourceOptions) {
         super(

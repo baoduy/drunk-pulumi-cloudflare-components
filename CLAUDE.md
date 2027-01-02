@@ -17,14 +17,14 @@ pnpm install              # install deps
 pnpm run build            # update-tsconfig -> tsc compile -> copy package.json/README/PulumiPlugin.yaml into bin/
 pnpm run fastBuild         # tsc compile only (no tsconfig regen, no package copy) — use while iterating
 npx tsc --noEmit           # type-check without emitting; fastest correctness check
-pnpm run docs              # regenerate DOCUMENTATION.md via .tasks/generate-docs.ts
 pnpm run update            # npm-check-updates -u && pnpm install
+pnpm test                  # jest: src/**/__tests__/**/*.test.ts
 ```
 
-There is no test suite yet: `package.json` has `"test": "jest"` and `@types/jest` installed, but no `jest.config.*` and no `*.test.ts`/`__tests__` exist anywhere. Running `pnpm test` currently fails/no-ops. If you add tests, you'll need to add `jest.config.js` first — check `Skills/05-testing-validation.md` for the intended approach.
+Tests run with Jest (`jest.config.js`): they live in `src/__tests__/` as `*.test.ts`, with `src/__tests__/setupEnv.ts` setting the Cloudflare environment variables for the run.
 
-To validate a change end-to-end, since there's no test suite:
-1. `npx tsc --noEmit` at repo root.
+To validate a change end-to-end:
+1. `npx tsc --noEmit` at repo root, then `pnpm test`.
 2. `pnpm run build` (produces `bin/`).
 3. `cd pulumi-test && npx tsc --noEmit` — this is a separate, independent npm project (its own lockfile, not part of the pnpm workspace) that depends on the library via `file:../bin`, so it only picks up changes after step 2. It's a manual smoke-test consumer, not automated tests.
 
@@ -82,6 +82,8 @@ export * as zeroTrust from './zeroTrust';
 export * from './services';
 export * from './CloudflareZeroTrustAccount';
 export * from './CloudflareZone';
+export * from './CloudflareSetup';
+export type { ReadOnlyTokenArgs } from './token/CloudflareReadOnlyToken';
 ```
 
 `base/`, `helpers/`, `cidr-tools/`, and `types.ts` are internal — not re-exported. When adding a new component, decide whether it belongs at the flat top level (like `services`), under a namespace (like `domain`/`zeroTrust`), or stays internal.
@@ -95,6 +97,12 @@ CLOUDFLARE_ZONE_ID       # Zone/DNS operations
 ```
 
 These are read at module load and throw if missing — don't hardcode credentials or account/zone IDs in component code, always go through the env-backed helpers / `this.accountId`/`this.zoneId`.
+
+### Documentation (`docs/`)
+
+`docs/` holds the hand-written documentation, published on GitHub Pages; `docs/index.md` is the home page. Pages follow the `src/` layout, one page per exported component.
+
+Every new component ships a page at `docs/<src folder>/<File>.md` made from `docs/templates/component.md`, plus its line in `docs/index.md`.
 
 ### Naming conventions
 
