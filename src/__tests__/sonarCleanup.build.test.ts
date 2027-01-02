@@ -470,34 +470,36 @@ describe('the gateway policies import keeps its calls', () => {
           opts,
         ),
     );
-  const rulesSdk = () =>
+  const rulesSdk = () => {
+    let created = 0;
     useSdk({
       zeroTrust: {
         gateway: {
           rules: {
-            list: call('list', () => ({ result: [{ id: 'r-old', name: 'DNS Block Games', filters: ['dns'] }] })),
-            update: call('update', () => ({ id: 'r-old' })),
-            create: call('create', () => ({ id: 'r-new' })),
+            list: call('list', () => ({ result: [] })),
+            create: call('create', () => ({ id: `r-${++created}` })),
             delete: call('delete'),
           },
         },
       },
     });
+  };
 
-  it('renames the rule that exists, creates the one that does not, and deletes both on destroy', async () => {
+  // DRK-3074 changes how a rule taken over by name is kept; its own tests pin that, so this one creates every rule.
+  it('creates one prefixed rule per filter, and deletes both on destroy', async () => {
     rulesSdk();
 
     const d = await policies([rule]);
     const destroyed = await destroy();
 
     expect([d.failures, destroyed.errors]).toEqual([[], []]);
-    expect(d.resources.map((r) => r.outputs.recordIds)).toEqual([['r-old', 'r-new']]);
+    expect(d.resources.map((r) => r.outputs.recordIds)).toEqual([['r-1', 'r-2']]);
     expect(sdkCalls).toEqual([
       ['list', { account_id: ACCOUNT_ID }],
-      ['update', 'r-old', { ...rule, name: '[pulumi] DNS Block Games', precedence: 5000000, filters: ['dns'], account_id: ACCOUNT_ID }],
+      ['create', { ...rule, name: '[pulumi] DNS Block Games', precedence: 5000000, filters: ['dns'], account_id: ACCOUNT_ID }],
       ['create', { ...rule, name: '[pulumi] HTTP Block Games', precedence: 5000001, filters: ['http'], account_id: ACCOUNT_ID }],
-      ['delete', 'r-old', { account_id: ACCOUNT_ID }],
-      ['delete', 'r-new', { account_id: ACCOUNT_ID }],
+      ['delete', 'r-1', { account_id: ACCOUNT_ID }],
+      ['delete', 'r-2', { account_id: ACCOUNT_ID }],
     ]);
   });
 
