@@ -66,7 +66,7 @@ src/
 
 ### Pulumi Test Directory
 Navigate to `pulumi-test/` for working examples:
-- **Install dependencies**: `npm install` (takes 1+ minute)
+- **Install dependencies**: `pnpm install` (takes 1+ minute)
 - **Validate TypeScript**: `npx tsc --noEmit` to ensure examples compile
 - **Example files**: `index.ts` and `samples/` directory contain usage examples
 - **Pulumi commands**: Scripts in package.json for stack management (requires Azure credentials)

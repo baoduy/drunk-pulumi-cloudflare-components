@@ -57,7 +57,7 @@ export class ZeroTrustApplication extends BaseComponent<ZeroTrustApplicationArgs
         const hosts = [...(publicHostNames ?? []), ...(anonymousHostNames ?? [])];
         if (hosts.length === 0) return undefined;
 
-        return new ZeroTunnelRouteConfig(`${this.name}-public-routes`,
+        return this.createRouteConfig(`${this.name}-public-routes`,
             {
                 hosts,
                 tunnelId
@@ -65,6 +65,11 @@ export class ZeroTrustApplication extends BaseComponent<ZeroTrustApplicationArgs
                 dependsOn: app,
                 parent: this
             })
+    }
+
+    /** Creates the app's route config; `CloudflareZeroTrustAccount` swaps in one that writes its whole tunnel's hosts. */
+    protected createRouteConfig(...args: ConstructorParameters<typeof ZeroTunnelRouteConfig>): ZeroTunnelRouteConfig {
+        return new ZeroTunnelRouteConfig(...args);
     }
 
     private createApp(): cf.ZeroTrustAccessApplication | undefined {

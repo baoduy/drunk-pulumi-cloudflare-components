@@ -20,7 +20,7 @@ class OriginCertProvider extends BaseProvider<OriginCertInputs, OriginCertOutput
         const client = new CfDomainClient(inputs.domain);
         const certs = await client.getOriginCerts();
         if (certs.length == 0) {
-            console.log(`No origin cert found for domain ${inputs.domain}, creating one...`);
+            console.log(`No origin certificate found for domain ${inputs.domain}; none was created.`);
             return {id, outs: {}};
         }
         const cert = certs[0];

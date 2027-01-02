@@ -45,9 +45,9 @@ class FirewallRulesetProvider extends BaseProvider<FirewallRulesetInputs, Firewa
         const client = await commonHelpers.getCloudflareClient();
         const zoneId = inputs.zoneId || commonHelpers.cloudflareZoneId;
 
-        const set = await getOrCreateRuleset(client, inputs);
+        const set = await getOrCreateRuleset(client, {...inputs, zoneId});
         await client.rulesets.phases.update(inputs.phase, {
-            description: set.description,
+            description: inputs.description ?? set.description,
             rules: inputs.rules,
             zone_id: zoneId
         });

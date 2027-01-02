@@ -67,6 +67,8 @@ export interface RegisteredResource {
   id: string;
   inputs: Record<string, any>;
   outputs: Record<string, any>;
+  /** `type::name` of the parent resource, or undefined for a top-level resource. */
+  parent?: string;
 }
 
 export interface ApiCall {
@@ -101,6 +103,7 @@ interface EngineState {
 // ---- fake engine state (reset per test) --------------------------------------------------
 let engineState = new Map<string, EngineState>();
 let optionsByKey = new Map<string, pulumi.ResourceOptions>();
+let parentByKey = new Map<string, string | undefined>();
 let registered: RegisteredResource[] = [];
 let captured: pulumi.Resource[] = [];
 let catalogue: PermissionGroup[] = [...PERMISSION_CATALOGUE];
@@ -383,6 +386,7 @@ for (const [target, methods] of [
 export function resetCloud(): void {
   engineState = new Map();
   optionsByKey = new Map();
+  parentByKey = new Map();
   registered = [];
   captured = [];
   catalogue = [...PERMISSION_CATALOGUE];
@@ -468,6 +472,10 @@ export interface Deployment<T> {
   logs: string[];
   /** Registration errors: what a real `pulumi up` would report as a failed deployment. */
   failures: string[];
+  /** `type::name` of each resource the last deployment had and this one dropped, which the engine deletes. */
+  deleted: string[];
+  /** Dropped resources with `retainOnDelete`: the engine forgets them without deleting them. */
+  retained: string[];
 }
 
 const outputsOf = (r: pulumi.Resource) =>
@@ -485,12 +493,22 @@ export async function deploy<T>(build: (opts: pulumi.ComponentResourceOptions) =
       (a) => {
         captured.push(a.resource);
         optionsByKey.set(keyOf(a.type, a.name), a.opts);
+        const p = a.opts.parent as any;
+        parentByKey.set(keyOf(a.type, a.name), p ? keyOf(p.__pulumiType, p.__name) : undefined);
         return undefined;
       },
     ],
   };
 
-  const deployment: Deployment<T> = { resources: [], apiCalls: [], sdkCalls: [], logs: [], failures: [] };
+  const deployment: Deployment<T> = {
+    resources: [],
+    apiCalls: [],
+    sdkCalls: [],
+    logs: [],
+    failures: [],
+    deleted: [],
+    retained: [],
+  };
   try {
     deployment.result = build(opts);
   } catch (e) {
@@ -508,7 +526,15 @@ export async function deploy<T>(build: (opts: pulumi.ComponentResourceOptions) =
     await new Promise((r) => setImmediate(r));
   }
 
-  deployment.resources = [...registered];
+  deployment.resources = registered.map((r) => ({ ...r, parent: parentByKey.get(keyOf(r.type, r.name)) }));
+  // A successful deployment removes from the stack what the program no longer declares (a failed one keeps it).
+  if (deployment.error === undefined && deployment.failures.length === 0) {
+    const kept = new Set(registered.map((r) => keyOf(r.type, r.name)));
+    for (const key of [...engineState.keys()].filter((k) => !kept.has(k))) {
+      (optionsByKey.get(key)?.retainOnDelete ? deployment.retained : deployment.deleted).push(key);
+      engineState.delete(key);
+    }
+  }
   deployment.apiCalls = [...apiCalls];
   deployment.sdkCalls = [...sdkCalls];
   deployment.logs = [...logLines];
@@ -537,6 +563,9 @@ export function componentsWithOutputs(): Array<{ getOutputs(): unknown }> {
 }
 
 export const ofType = (d: Deployment<unknown>, type: string) => d.resources.filter((r) => r.type === type);
+
+/** The options a resource was last declared with. */
+export const optionsOf = (type: string, name: string) => optionsByKey.get(keyOf(type, name));
 
 /** The Key Vault secrets written in a deployment (Azure Key Vault secret writer's inputs). */
 export const vaultSecretsOf = (d: Deployment<unknown>) =>
