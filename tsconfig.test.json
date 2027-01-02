@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "isolatedModules": true,
+    "types": ["jest", "node"]
+  },
+  "files": [],
+  "include": ["src/**/*.ts"],
+  "exclude": ["node_modules"]
+}

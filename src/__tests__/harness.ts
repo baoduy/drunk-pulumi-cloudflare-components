@@ -1,0 +1,370 @@
+/**
+ * Shared acceptance-test harness: a fake Pulumi engine, a fake Cloudflare REST API and log capture.
+ * Import it BEFORE anything from `src/`: the mocks must be in place when the package modules load.
+ * It uses no jest API, so the child-process runner in `support/` loads it too.
+ */
+import * as pulumi from '@pulumi/pulumi';
+
+export const STACK = 'unittest';
+export const ACCOUNT_ID = 'acc-0001';
+export const ZONE_ID = 'zone-0001';
+export const ZONE_NAME = 'drunkcoding.net';
+export const ACCOUNT_TOKEN_TYPE = 'cloudflare:index/accountToken:AccountToken';
+export const USER_TOKEN_TYPE = 'cloudflare:index/apiToken:ApiToken';
+export const ZONE_COMPONENT_TYPE = 'drunk:cloudflare:CloudflareZone';
+export const ZERO_TRUST_COMPONENT_TYPE = 'drunk:cloudflare:CloudflareAccount';
+export const DYNAMIC_TYPE = 'pulumi-nodejs:dynamic:Resource';
+const PERMISSION_GROUPS_INVOKE =
+  'cloudflare:index/getAccountApiTokenPermissionGroupsList:getAccountApiTokenPermissionGroupsList';
+
+export const VAULT = {
+  resourceName: 'kv-drunk-prod',
+  resourceGroupName: 'rg-drunk-prod',
+  id: '/subscriptions/0000/resourceGroups/rg-drunk-prod/providers/Microsoft.KeyVault/vaults/kv-drunk-prod',
+};
+
+export const ZONE_SCOPE = 'com.cloudflare.api.account.zone';
+export const ACCOUNT_SCOPE = 'com.cloudflare.api.account';
+
+export interface PermissionGroup {
+  id: string;
+  name: string;
+  scopes: string[];
+}
+
+/** What the fake Cloudflare account offers. Ids are literals the tests assert against. */
+export const PERMISSION_CATALOGUE: readonly PermissionGroup[] = [
+  { id: 'pg-zone-read', name: 'Zone Read', scopes: [ZONE_SCOPE] },
+  { id: 'pg-zone-settings-read', name: 'Zone Settings Read', scopes: [ZONE_SCOPE] },
+  { id: 'pg-dns-read', name: 'DNS Read', scopes: [ZONE_SCOPE] },
+  { id: 'pg-ssl-read', name: 'SSL and Certificates Read', scopes: [ZONE_SCOPE] },
+  { id: 'pg-zone-waf-read', name: 'Zone WAF Read', scopes: [ZONE_SCOPE] },
+  { id: 'pg-firewall-read', name: 'Firewall Services Read', scopes: [ZONE_SCOPE] },
+  { id: 'pg-analytics-read', name: 'Analytics Read', scopes: [ZONE_SCOPE] },
+  { id: 'pg-zone-logs-read', name: 'Logs Read', scopes: [ZONE_SCOPE] },
+  { id: 'pg-account-settings-read', name: 'Account Settings Read', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-account-waf-read', name: 'Account WAF Read', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-account-rulesets-read', name: 'Account Rulesets Read', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-account-analytics-read', name: 'Account Analytics Read', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-account-logs-read', name: 'Logs Read', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-zero-trust-read', name: 'Zero Trust Read', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-access-apps-read', name: 'Access: Apps Read', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-access-policies-read', name: 'Access: Policies Read', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-access-audit-logs-read', name: 'Access: Audit Logs Read', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-tunnel-read', name: 'Cloudflare Tunnel Read', scopes: [ACCOUNT_SCOPE] },
+  // Offered by Cloudflare, never wanted on a read-only token.
+  { id: 'pg-zone-edit', name: 'Zone Edit', scopes: [ZONE_SCOPE] },
+  { id: 'pg-dns-write', name: 'DNS Write', scopes: [ZONE_SCOPE] },
+  { id: 'pg-logs-edit', name: 'Logs Edit', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-account-settings-write', name: 'Account Settings Write', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-zero-trust-pii-read', name: 'Zero Trust: PII Read', scopes: [ACCOUNT_SCOPE] },
+  { id: 'pg-access-keys-read', name: 'Access: Keys Read', scopes: [ACCOUNT_SCOPE] },
+];
+
+export interface RegisteredResource {
+  type: string;
+  name: string;
+  id: string;
+  inputs: Record<string, any>;
+  outputs: Record<string, any>;
+}
+
+export interface ApiCall {
+  method: string;
+  url: string;
+  body?: any;
+}
+
+interface EngineState {
+  id: string;
+  inputs: Record<string, any>;
+  outputs: Record<string, any>;
+}
+
+type DynamicProvider = pulumi.dynamic.ResourceProvider;
+
+// ---- fake engine state (reset per test) --------------------------------------------------
+let engineState = new Map<string, EngineState>();
+let optionsByKey = new Map<string, pulumi.ResourceOptions>();
+let registered: RegisteredResource[] = [];
+let captured: pulumi.Resource[] = [];
+let catalogue: PermissionGroup[] = [...PERMISSION_CATALOGUE];
+let permissionGroupsFailure: string | undefined;
+let apiCalls: ApiCall[] = [];
+let logLines: string[] = [];
+let sequence = 0;
+let tokensCreated = 0;
+
+const keyOf = (type: string, name: string) => `${type}::${name}`;
+
+// ---- dynamic providers: keep the provider object instead of serialising its closure ----------
+const providers = new Map<string, DynamicProvider>();
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const closure = require('@pulumi/pulumi/runtime/closure/serializeClosure');
+closure.serializeFunction = async (fn: () => DynamicProvider) => {
+  const handle = `provider#${providers.size + 1}`;
+  providers.set(handle, fn());
+  return { text: handle, containsSecrets: false };
+};
+
+// Only this package's own providers run (against the fake API); third-party ones, such as
+// the Azure Key Vault secret writer, are recorded with their inputs as outputs.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const isOwnProvider = (p: DynamicProvider) => p instanceof require('../base/BaseProvider').BaseProvider;
+
+/** The engine sees secrets in plain text; unwrap Pulumi's secret envelopes. */
+const unwrapSecrets = (v: any): any => {
+  if (Array.isArray(v)) return v.map(unwrapSecrets);
+  if (v === null || typeof v !== 'object') return v;
+  if (v[pulumi.runtime.specialSigKey] === pulumi.runtime.specialSecretSig) return unwrapSecrets(v.value);
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unwrapSecrets(x)]));
+};
+
+const changed = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b);
+
+async function applyDynamic(prev: EngineState | undefined, provider: DynamicProvider, news: Record<string, any>) {
+  if (!prev) {
+    const r = await provider.create(news);
+    return { id: r.id, outputs: r.outs ?? {} };
+  }
+  const diff = provider.diff ? await provider.diff(prev.id, prev.outputs, news) : { changes: changed(prev.inputs, news) };
+  if (!diff.changes) return { id: prev.id, outputs: prev.outputs };
+  if (diff.replaces?.length || !provider.update) {
+    const r = await provider.create(news);
+    return { id: r.id, outputs: r.outs ?? {} };
+  }
+  const r = await provider.update(prev.id, prev.outputs, news);
+  return { id: prev.id, outputs: r.outs ?? {} };
+}
+
+function applyCustom(prev: EngineState | undefined, key: string, type: string, inputs: Record<string, any>) {
+  const replaceOn = optionsByKey.get(key)?.replaceOnChanges ?? [];
+  const replace = !prev || replaceOn.some((p) => changed(prev.inputs[p], inputs[p]));
+  if (!replace) return { id: prev!.id, outputs: { ...prev!.outputs, ...inputs } };
+  sequence++;
+  const generated =
+    type === ACCOUNT_TOKEN_TYPE
+      ? { value: tokenValue(++tokensCreated) }
+      : type.startsWith('random:')
+        ? { result: `random-value-${sequence}` }
+        : {};
+  return { id: `id-${sequence}`, outputs: { ...inputs, ...generated } };
+}
+
+/** The secret Cloudflare returns for the n-th token the fake engine creates. */
+export const tokenValue = (n: number) => `cf-secret-token-value-${n}`;
+
+pulumi.runtime.setMocks(
+  {
+    newResource: async (args) => {
+      const key = keyOf(args.type, args.name);
+      const prev = engineState.get(key);
+      const { __provider, ...inputs } = unwrapSecrets(args.inputs ?? {});
+      const provider = __provider ? providers.get(__provider) : undefined;
+      const result =
+        provider && isOwnProvider(provider)
+          ? await applyDynamic(prev, provider, inputs)
+          : applyCustom(prev, key, args.type, inputs);
+      engineState.set(key, { id: result.id, inputs, outputs: result.outputs });
+      registered.push({ type: args.type, name: args.name, id: result.id, inputs, outputs: result.outputs });
+      return { id: result.id, state: result.outputs };
+    },
+    call: (args) => {
+      if (args.token !== PERMISSION_GROUPS_INVOKE) return args.inputs;
+      if (permissionGroupsFailure) throw new Error(permissionGroupsFailure);
+      const { name, scope } = args.inputs ?? {};
+      const results = catalogue.filter((g) => (!name || g.name === name) && (!scope || g.scopes.includes(scope)));
+      return { ...args.inputs, results };
+    },
+  },
+  'drunk-cloudflare',
+  STACK,
+  false,
+);
+
+// ---- fake Cloudflare REST API (global fetch) ---------------------------------------------
+export const TUNNEL_TOKEN = 'cf-tunnel-token-value';
+
+const apiResult = (call: ApiCall): unknown => {
+  if (/\/cfd_tunnel\/[^/]+\/token$/.test(call.url)) return TUNNEL_TOKEN;
+  if (call.method === 'GET') return [];
+  return { id: `api-${apiCalls.length}`, ...(call.body ?? {}) };
+};
+
+globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+  const call: ApiCall = {
+    method: init?.method ?? 'GET',
+    url: String(input),
+    body: init?.body ? JSON.parse(String(init.body)) : undefined,
+  };
+  apiCalls.push(call);
+  const payload = JSON.stringify({ success: true, errors: [], messages: [], result: apiResult(call) });
+  return new Response(payload, { status: 200, headers: { 'Content-Type': 'application/json' } });
+}) as typeof fetch;
+
+// ---- fake Cloudflare SDK client: every call answers with a plain object --------------------
+const fakeSdk = (): any =>
+  new Proxy(function () {}, {
+    get: (_t, prop) => (prop === 'then' ? undefined : fakeSdk()),
+    apply: () => Promise.resolve({ id: `sdk-${++sequence}`, binding_status: 'available' }),
+  });
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('../base/helpers').getCloudflareClient = async () => fakeSdk();
+} catch {
+  // shortcut: tsx (the child-process runner) exports read-only bindings; its token-only deployment uses no SDK.
+}
+
+// ---- log capture: pulumi.log and console ------------------------------------------------
+const record =
+  (target: Record<string, any>, method: string) =>
+  (...args: unknown[]) => {
+    logLines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+    return target[`__original_${method}`]?.(...args);
+  };
+for (const [target, methods] of [
+  [pulumi.log as Record<string, any>, ['debug', 'info', 'warn', 'error']],
+  [console as Record<string, any>, ['debug', 'info', 'log', 'warn', 'error']],
+] as const) {
+  for (const m of methods) {
+    target[`__original_${m}`] = target[m];
+    target[m] = record(target, m);
+  }
+}
+
+// ---- test API -----------------------------------------------------------------------------
+
+/** Forget every deployment: a fresh account, a fresh stack. */
+export function resetCloud(): void {
+  engineState = new Map();
+  optionsByKey = new Map();
+  registered = [];
+  captured = [];
+  catalogue = [...PERMISSION_CATALOGUE];
+  permissionGroupsFailure = undefined;
+  apiCalls = [];
+  logLines = [];
+  sequence = 0;
+  tokensCreated = 0;
+}
+
+/** Cloudflare stops offering a permission group (at every scope, or one). */
+export function withdrawPermission(name: string, scope?: string): void {
+  catalogue = catalogue.filter((g) => g.name !== name || (scope !== undefined && !g.scopes.includes(scope)));
+}
+
+/** The permission-groups lookup itself fails. */
+export function failPermissionLookup(message: string): void {
+  permissionGroupsFailure = message;
+}
+
+export interface Deployment<T> {
+  result?: T;
+  error?: unknown;
+  /** Resources the engine created or updated in this deployment. */
+  resources: RegisteredResource[];
+  /** Calls made to the Cloudflare REST API in this deployment. */
+  apiCalls: ApiCall[];
+  /** Every log line written in this deployment. */
+  logs: string[];
+  /** Registration errors: what a real `pulumi up` would report as a failed deployment. */
+  failures: string[];
+}
+
+const outputsOf = (r: pulumi.Resource) =>
+  Object.values(r).filter((v): v is pulumi.Output<unknown> => pulumi.Output.isInstance(v));
+
+/** Runs one `pulumi up`. `build` receives the options to pass to the component under test. */
+export async function deploy<T>(build: (opts: pulumi.ComponentResourceOptions) => T): Promise<Deployment<T>> {
+  registered = [];
+  captured = [];
+  apiCalls = [];
+  logLines = [];
+  const opts: pulumi.ComponentResourceOptions = {
+    transformations: [
+      (a) => {
+        captured.push(a.resource);
+        optionsByKey.set(keyOf(a.type, a.name), a.opts);
+        return undefined;
+      },
+    ],
+  };
+
+  const deployment: Deployment<T> = { resources: [], apiCalls: [], logs: [], failures: [] };
+  try {
+    deployment.result = build(opts);
+  } catch (e) {
+    deployment.error = e;
+  }
+
+  // Wait until every resource - including ones created inside applies - has settled.
+  let seen = -1;
+  while (seen !== captured.length) {
+    seen = captured.length;
+    const settled = await Promise.allSettled(
+      captured.flatMap(outputsOf).map((o) => (o as any).promise() as Promise<unknown>),
+    );
+    for (const s of settled) if (s.status === 'rejected') deployment.failures.push(String(s.reason?.message ?? s.reason));
+    await new Promise((r) => setImmediate(r));
+  }
+
+  deployment.resources = [...registered];
+  deployment.apiCalls = [...apiCalls];
+  deployment.logs = [...logLines];
+  deployment.failures = [...new Set(deployment.failures)];
+  return deployment;
+}
+
+/** Resolves every Output nested in a value (e.g. a component's `getOutputs()`). */
+export function resolveAll<T>(value: T): Promise<pulumi.Unwrap<T>> {
+  return new Promise((resolve) => pulumi.output(value).apply((v) => resolve(v as pulumi.Unwrap<T>)));
+}
+
+/** Every component resource created in the last deployment that exposes `getOutputs()`. */
+export function componentsWithOutputs(): Array<{ getOutputs(): unknown }> {
+  return captured.filter((r) => typeof (r as any).getOutputs === 'function') as any;
+}
+
+export const ofType = (d: Deployment<unknown>, type: string) => d.resources.filter((r) => r.type === type);
+
+/** The Key Vault secrets written in a deployment (Azure Key Vault secret writer's inputs). */
+export const vaultSecretsOf = (d: Deployment<unknown>) =>
+  d.resources
+    .filter((r) => r.type === DYNAMIC_TYPE && 'vaultName' in r.inputs && 'value' in r.inputs)
+    .map((r) => ({ vaultName: r.inputs.vaultName, name: r.inputs.name, value: r.inputs.value }));
+
+export const permissionName = (id: string) => PERMISSION_CATALOGUE.find((g) => g.id === id)?.name;
+
+const zoneNames: Record<string, string> = { [ZONE_ID]: ZONE_NAME };
+
+/** DNS records the fake Cloudflare API was asked to create, with the name of their zone. */
+export const dnsRecordsCreated = (d: Deployment<unknown>) =>
+  d.apiCalls
+    .filter((c) => c.method === 'POST' && /\/zones\/[^/]+\/dns_records$/.test(c.url))
+    .map((c) => ({ zone: zoneNames[c.url.split('/zones/')[1].split('/')[0]], name: c.body.name as string }));
+
+/**
+ * Runs `support/<script>` in its own Node process and returns what it printed after `RESULT:`.
+ * A failed resource registration is an unhandled rejection Pulumi never exposes (a real
+ * `pulumi up` reports it as a failed deployment); only a separate process can observe it.
+ */
+export function runInOwnProcess<T>(script: string, ...args: string[]): T {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const path = require('node:path') as typeof import('node:path');
+  const r = spawnSync(process.execPath, ['--import', 'tsx', path.join(__dirname, 'support', script), ...args], {
+    cwd: path.join(__dirname, '..', '..'),
+    env: {
+      ...process.env,
+      CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
+      CLOUDFLARE_API_TOKEN: 'deploy-token-for-tests',
+      CLOUDFLARE_ZONE_ID: ZONE_ID,
+    },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  const line = r.stdout?.split('\n').find((l) => l.startsWith('RESULT:'));
+  if (!line) throw new Error(`${script} printed no result (exit ${r.status}):\n${r.stderr}`);
+  return JSON.parse(line.slice('RESULT:'.length)) as T;
+}
