@@ -81,7 +81,7 @@ export class CfDomainClient {
         const rs = new Array<OriginCertType>();
         for await (const item of list) {
             const cert = item as OriginCertType;
-            if (cert.hostnames.filter((h) => h.includes(this.domain))) rs.push(item as OriginCertType);
+            if (cert.hostnames?.some((h) => h === this.domain || h === `*.${this.domain}`)) rs.push(cert);
         }
         return rs;
     }
