@@ -21,7 +21,7 @@ class ZeroTrustPoliciesImportProvider extends BaseProvider<
     ZeroTrustPoliciesImportInputs,
     ZeroTrustPoliciesImportOutputs
 > {
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 

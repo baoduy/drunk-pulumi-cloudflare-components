@@ -37,7 +37,8 @@ export const allowsSpecificIPsRule = (domain: string, ipAddresses: string[], opt
  *  Empty `listNames` is read the same way as an empty IP list - see `allowsSpecificIPsRule`.
  */
 export const allowsIpListsRule = (domain: string, listNames: string[], options?: IpAccessRuleOptions) => {
-    const inLists = `(${listNames.map(n => `ip.src in $${n}`).join(' or ')})`;
+    const listClauses = listNames.map(n => `ip.src in $${n}`).join(' or ');
+    const inLists = `(${listClauses})`;
 
     if (!options?.pathCondition) {
         if (!listNames.length)

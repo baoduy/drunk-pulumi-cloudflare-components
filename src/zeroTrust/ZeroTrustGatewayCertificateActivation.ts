@@ -12,7 +12,7 @@ export interface ZeroTrustGatewayCertificateActivationOutputs extends ZeroTrustG
 
 class ZeroTrustGatewayCertificateActivationProvider extends BaseProvider<ZeroTrustGatewayCertificateActivationInputs, ZeroTrustGatewayCertificateActivationOutputs> {
 
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 

@@ -144,12 +144,9 @@ function applyCustom(prev: EngineState | undefined, key: string, type: string, i
   const replace = !prev || replaceOn.some((p) => changed(prev.inputs[p], inputs[p]));
   if (!replace) return { id: prev!.id, outputs: { ...prev!.outputs, ...inputs } };
   sequence++;
-  const generated =
-    type === ACCOUNT_TOKEN_TYPE
-      ? { value: tokenValue(++tokensCreated) }
-      : type.startsWith('random:')
-        ? { result: `random-value-${sequence}` }
-        : {};
+  let generated: Record<string, string> = {};
+  if (type === ACCOUNT_TOKEN_TYPE) generated = { value: tokenValue(++tokensCreated) };
+  else if (type.startsWith('random:')) generated = { result: `random-value-${sequence}` };
   return { id: `id-${sequence}`, outputs: { ...inputs, ...generated } };
 }
 
@@ -207,7 +204,8 @@ let dnsStore = new Map<string, FakeDnsRecord[]>();
 /** Cloudflare stores a relative name (`api`, `@`) as the full name in the zone. */
 const fullName = (name: string, zone: string) => {
   const n = name.toLowerCase().replace(/\.$/, '');
-  return n === '@' || n === zone ? zone : n.endsWith(`.${zone}`) ? n : `${n}.${zone}`;
+  if (n === '@' || n === zone) return zone;
+  return n.endsWith(`.${zone}`) ? n : `${n}.${zone}`;
 };
 
 type ApiAnswer = { status: number; result?: unknown; error?: string };

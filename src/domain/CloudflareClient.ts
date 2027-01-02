@@ -23,10 +23,11 @@ export class CfDomainClient {
     private _client?: commonHelpers.CloudflareApi;
     private _zone: Cloudflare.Zones.Zone | undefined;
 
-    constructor(private domain: string) {}
+    constructor(private readonly domain: string) {}
 
     private async client(): Promise<commonHelpers.CloudflareApi> {
-        return (this._client ??= await commonHelpers.getCloudflareClient());
+        this._client ??= await commonHelpers.getCloudflareClient();
+        return this._client;
     }
 
     public async getZone() {
@@ -35,7 +36,9 @@ export class CfDomainClient {
         if (zones.result.length === 0) {
             throw new Error(`No zone found for domain ${this.domain}`);
         }
-        return (this._zone = zones.result[0]);
+        const zone = zones.result[0];
+        this._zone = zone;
+        return zone;
     }
 
     public async getUniversalCerts(): Promise<EdgeCertType[]> {

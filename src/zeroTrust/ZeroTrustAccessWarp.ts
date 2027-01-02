@@ -21,7 +21,7 @@ const updateWrap = async (wrap: any): Promise<any> => {
 };
 
 class ZeroTrustAccessWarpProvider extends BaseProvider<ZeroTrustAccessWarpInputs, ZeroTrustAccessWarpOutputs> {
-    constructor(private name: string) {
+    constructor(private readonly name: string) {
         super();
     }
 

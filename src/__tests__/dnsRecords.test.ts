@@ -208,7 +208,7 @@ describe('@new Item 3: a failed list, zone lookup, create or update fails the de
     const ids = ['one', 'two'].map(
       (n) => d.resources.find((r) => r.name === `drunk:cloudflare:DnsRecords:${n}`)?.outputs.recordIds,
     );
-    expect(ids.sort((a, b) => b.length - a.length)).toEqual([[created[0].id], []]);
+    expect(ids.toSorted((a, b) => b.length - a.length)).toEqual([[created[0].id], []]);
   });
 });
 
